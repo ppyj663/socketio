@@ -84,6 +84,7 @@ pub struct Session {
   mut pong_deadline : Int64
   mut awaiting_pong : Bool
   mut handler : SessionHandler?
+  mut close_reason : String
 }
 pub fn Session::close(Self) -> Unit
 pub fn Session::id(Self) -> String
@@ -104,6 +105,8 @@ pub struct Socket {
   listeners : Array[(String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit)]
   pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
   mut next_ack_id : Int64
+  disconnect_listeners : Array[(String) -> Unit]
+  mut disconnect_reason : String?
 }
 pub fn Socket::auth(Self) -> @packet.Value?
 pub fn Socket::disconnect(Self) -> Unit
@@ -113,6 +116,7 @@ pub fn Socket::id(Self) -> String
 pub fn Socket::is_connected(Self) -> Bool
 pub fn Socket::nsp(Self) -> String
 pub fn Socket::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
+pub fn Socket::on_disconnect(Self, (String) -> Unit) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportKind {

@@ -12,6 +12,8 @@ pub struct Socket {
   // Acknowledgements expected for events sent by the server, by ack id.
   pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
   mut next_ack_id : Int64
+  disconnect_listeners : Array[(String) -> Unit]
+  mut disconnect_reason : String?
 }
 
 ///|
@@ -136,20 +138,70 @@ pub fn Socket::on(
 }
 
 ///|
+/// Registers a listener that is called once when this socket is disconnected,
+/// with the reason of the disconnection:
+///
+/// - `client namespace disconnect`: the client left the namespace
+/// - `server namespace disconnect`: the server called QQSocket::disconnect`
+/// - `transport close`: the underlying connection was closed by either side
+/// - `transport error`: the connection was closed because of invalid packets
+/// - `ping timeout`: the client stopped answering heartbeat pings
+/// - `parse error`: a Socket.IO packet could not be decoded
+///
+/// If the socket is already disconnected, the listener is called immediately.
+pub fn Socket::on_disconnect(
+  self : Socket,
+  listener : (String) -> Unit,
+) -> Unit {
+  match self.disconnect_reason {
+    Some(reason) => listener(reason)
+    None => self.disconnect_listeners.push(listener)
+  }
+}
+
+///|
 /// Disconnects this socket from its namespace.
 pub fn Socket::disconnect(self : Socket) -> Unit {
   if !self.connected {
     return
   }
   self.send_packet(@packet.Packet::new(Disconnect, nsp=self.nsp))
-  self.leave()
+  self.leave("server namespace disconnect")
 }
 
 ///|
-fn Socket::leave(self : Socket) -> Unit {
+fn Socket::leave(self : Socket, reason : String) -> Unit {
+  self.client.sockets.remove(self.nsp)
+  self.finish(reason)
+}
+
+///|
+/// Marks the socket as disconnected and notifies its listeners once.
+fn Socket::finish(self : Socket, reason : String) -> Unit {
   self.connected = false
   self.pending_acks.clear()
-  self.client.sockets.remove(self.nsp)
+  if self.disconnect_reason is Some(_) {
+    return
+  }
+  self.disconnect_reason = Some(reason)
+  let listeners = self.disconnect_listeners.copy()
+  self.disconnect_listeners.clear()
+  for listener in listeners {
+    listener(reason)
+  }
+}
+
+///|
+/// Disconnects every socket of this client because the connection ended.
+fn Client::end_sockets(self : Client, reason : String) -> Unit {
+  let sockets : Array[Socket] = []
+  for _, s in self.sockets {
+    sockets.push(s)
+  }
+  self.sockets.clear()
+  for s in sockets {
+    s.finish(reason)
+  }
 }
 
 ///|
@@ -172,6 +224,7 @@ fn Client::close(self : Client) -> Unit {
     return
   }
   self.closed = true
+  self.session.close_reason = "parse error"
   self.session.close()
 }
 
@@ -212,10 +265,12 @@ fn Client::on_packet(self : Client, packet : @packet.Packet) -> Unit {
         self.connect_namespace(packet)
       } else {
         // No CONNECT received first, or packet for a namespace not joined.
+        self.session.close_reason = "transport error"
         self.close()
       }
     Some(s) =>
       if packet.kind is Connect || packet.kind is ConnectError {
+        self.session.close_reason = "transport error"
         self.close()
       } else {
         s.on_packet(packet)
@@ -246,6 +301,8 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     listeners: [],
     pending_acks: Map([]),
     next_ack_id: 0L,
+    disconnect_listeners: [],
+    disconnect_reason: None,
   }
   self.sockets[packet.nsp] = socket
   self.joined_once = true
@@ -263,7 +320,7 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
 ///|
 fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
   match packet.kind {
-    Disconnect => self.leave()
+    Disconnect => self.leave("client namespace disconnect")
     Event | Ack => {
       let args = match packet.data {
         Some(Array(items)) => items
@@ -335,7 +392,10 @@ fn Server::attach_socketio(self : Server, session : Session) -> Unit {
   clients.push(client)
   session.handler = Some({
     on_message: fn(payload) { client.on_message(payload) },
-    on_close: fn() { client.closed = true },
+    on_close: fn() {
+      client.closed = true
+      client.end_sockets(session.close_reason)
+    },
   })
 }
 

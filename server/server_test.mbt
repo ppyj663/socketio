@@ -171,3 +171,68 @@ async test "is_connected reflects namespace and transport disconnects" {
     group.return_immediately(())
   })
 }
+
+///|
+async fn connect_when_ready(port : Int32) -> TestClient {
+  let mut client : TestClient? = None
+  for _ in 0..<50 {
+    @async.sleep(100)
+    client = Some(TestClient::connect(port)) catch { _ => None }
+    if client is Some(_) {
+      break
+    }
+  }
+  client.unwrap()
+}
+
+///|
+async test "disconnect listeners receive the reason once" {
+  let reasons : Array[String] = []
+  let seen : Array[@server.Socket] = []
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.on_connection(fn(socket) {
+    seen.push(socket)
+    socket.on_disconnect(fn(reason) {
+      reasons.push(
+        (if socket.id() == seen[0].id() { "1:" } else { "n:" }) + reason,
+      )
+    })
+    if seen.length() == 3 {
+      // the server disconnects the third socket itself
+      socket.disconnect()
+    }
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let c1 = connect_when_ready(port)
+    @async.sleep(50)
+    c1.ws.send_text("41")
+    @async.sleep(200)
+    c1.ws.close()
+    let c2 = connect_when_ready(port)
+    @async.sleep(50)
+    c2.ws.close()
+    @async.sleep(200)
+    let c3 = connect_when_ready(port)
+    @async.sleep(200)
+    // a listener registered after the disconnection is called immediately
+    seen[2].on_disconnect(fn(reason) { reasons.push("late:" + reason) })
+    c3.ws.close()
+    let c4 = connect_when_ready(port)
+    @async.sleep(50)
+    // an invalid Socket.IO packet closes the connection
+    c4.ws.send_text("47")
+    @async.sleep(200)
+    c4.ws.close()
+    inspect(
+      reasons.join("; "),
+      content="1:client namespace disconnect; n:transport close; n:server namespace disconnect; late:server namespace disconnect; n:parse error",
+    )
+    group.return_immediately(())
+  })
+}

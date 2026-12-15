@@ -80,7 +80,7 @@ async fn Server::serve_websocket(
           }
           match decoded {
             None => {
-              session.close()
+              session.close_with("transport error")
               break
             }
             Some(packet) => if !session.handle_packet(packet, self) { break }

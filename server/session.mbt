@@ -57,6 +57,8 @@ pub struct Session {
   mut pong_deadline : Int64
   mut awaiting_pong : Bool
   mut handler : SessionHandler?
+  // Why the session was closed; reported to the layer above.
+  mut close_reason : String
 }
 
 ///|
@@ -77,6 +79,7 @@ fn Session::new(sid : String, transport : TransportKind) -> Session {
     pong_deadline: 0L,
     awaiting_pong: false,
     handler: None,
+    close_reason: "transport close",
   }
 }
 
@@ -116,6 +119,16 @@ pub fn Session::send_message(
   payload : @engineio.Payload,
 ) -> Unit {
   self.send({ kind: Message, data: payload, })
+}
+
+///|
+/// Closes the session, recording why it was closed.
+fn Session::close_with(self : Session, reason : String) -> Unit {
+  if self.closed {
+    return
+  }
+  self.close_reason = reason
+  self.close()
 }
 
 ///|
@@ -171,7 +184,7 @@ fn Session::handle_packet(
     }
     Ping => {
       // In revision 4 the server sends pings; a ping from the client is invalid.
-      self.close()
+      self.close_with("transport error")
       false
     }
     Pong => {
@@ -198,6 +211,7 @@ fn Session::close_from_client(self : Session) -> Unit {
   if self.transport is Polling && self.poll_waiting {
     // The pending GET receives a noop so that it ends cleanly.
     self.closed = true
+    self.close_reason = "transport close"
     self.outbox.push(@engineio.Packet::new(Noop))
     self.wake_poll()
     match self.handler {
@@ -233,6 +247,7 @@ async fn Session::poll(self : Session, server : Server) -> PollReply {
     self.outbox.clear()
     self.outbox.push(@engineio.Packet::new(Close))
     self.closed = true
+    self.close_reason = "transport error"
     ignore(self.poll_signal.try_put(true) catch { _ => false })
     match self.handler {
       Some(h) => (h.on_close)()
@@ -266,14 +281,14 @@ fn Session::post(self : Session, server : Server, body : String) -> PostReply {
     return PostStatus(400)
   }
   if self.post_active {
-    self.close()
+    self.close_with("transport error")
     return PostStatus(400)
   }
   let decoded = Some(@engineio.decode_polling_payload(body)) catch { _ => None }
   let packets = match decoded {
     Some(p) => p
     None => {
-      self.close()
+      self.close_with("transport error")
       return PostStatus(400)
     }
   }
@@ -294,7 +309,7 @@ fn Session::tick(self : Session, server : Server, now : Int64) -> Bool {
   }
   if self.awaiting_pong {
     if now >= self.pong_deadline {
-      self.close()
+      self.close_with("ping timeout")
       return false
     }
   } else if now >= self.next_ping_at {
