@@ -1,0 +1,7 @@
+import {
+  "ppyj663/socketio/server",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
