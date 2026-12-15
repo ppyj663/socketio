@@ -9,6 +9,9 @@ pub struct Socket {
   listeners : Array[
     (String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit),
   ]
+  // Acknowledgements expected for events sent by the server, by ack id.
+  pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
+  mut next_ack_id : Int64
 }
 
 ///|
@@ -63,6 +66,57 @@ pub fn Socket::emit(
 }
 
 ///|
+/// Sends an event to this client and calls `ack` with the arguments of the
+/// acknowledgement sent back by the client. Acknowledgements that contain
+/// binary data are delivered as well; binary arguments are `Binary` values.
+/// The callback is invoked at most once. If the socket is disconnected, or
+/// disconnects before the acknowledgement arrives, the callback is never
+/// invoked.
+pub fn Socket::emit_with_ack(
+  self : Socket,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+  ack : (Array[@packet.Value]) -> Unit,
+) -> Unit {
+  if !self.connected {
+    return
+  }
+  let id = self.next_ack_id
+  self.next_ack_id = id + 1L
+  self.pending_acks[id] = ack
+  let data : Array[@packet.Value] = [String(event)]
+  data.append(args)
+  self.send_packet(
+    @packet.Packet::new(
+      Event,
+      nsp=self.nsp,
+      data=Some(Array(data)),
+      id=Some(id),
+    ),
+  )
+}
+
+///|
+/// Delivers an acknowledgement received from the client to the callback
+/// registered for its id, if any.
+fn Socket::on_ack(self : Socket, packet : @packet.Packet) -> Unit {
+  let id = match packet.id {
+    Some(id) => id
+    None => return
+  }
+  let callback = match self.pending_acks.get(id) {
+    Some(cb) => cb
+    None => return
+  }
+  self.pending_acks.remove(id)
+  let args = match packet.data {
+    Some(Array(items)) => items
+    _ => []
+  }
+  callback(args)
+}
+
+///|
 /// Registers a listener for an event. If the client requested an
 /// acknowledgement, the listener receives a callback to send it.
 pub fn Socket::on(
@@ -86,6 +140,7 @@ pub fn Socket::disconnect(self : Socket) -> Unit {
 ///|
 fn Socket::leave(self : Socket) -> Unit {
   self.connected = false
+  self.pending_acks.clear()
   self.client.sockets.remove(self.nsp)
 }
 
@@ -181,6 +236,8 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     client: self,
     connected: true,
     listeners: [],
+    pending_acks: Map([]),
+    next_ack_id: 0L,
   }
   self.sockets[packet.nsp] = socket
   self.joined_once = true
@@ -232,6 +289,8 @@ fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
             listener(rest, ack)
           }
         }
+      } else {
+        self.on_ack(packet)
       }
     }
     _ => ()

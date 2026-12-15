@@ -102,10 +102,13 @@ pub struct Socket {
   client : Client
   mut connected : Bool
   listeners : Array[(String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit)]
+  pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
+  mut next_ack_id : Int64
 }
 pub fn Socket::auth(Self) -> @packet.Value?
 pub fn Socket::disconnect(Self) -> Unit
 pub fn Socket::emit(Self, String, args? : Array[@packet.Value], id? : Int64?) -> Unit
+pub fn Socket::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[@packet.Value]) -> Unit) -> Unit
 pub fn Socket::id(Self) -> String
 pub fn Socket::nsp(Self) -> String
 pub fn Socket::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
