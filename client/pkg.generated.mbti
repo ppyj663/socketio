@@ -1,0 +1,57 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ppyj663/socketio/client"
+
+import {
+  "moonbitlang/async/aqueue",
+  "moonbitlang/core/debug",
+  "ppyj663/socketio/packet",
+}
+
+// Values
+pub async fn with_websocket(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?) -> Unit
+
+// Errors
+pub suberror ConnectError {
+  ConnectError(String)
+}
+
+// Types and methods
+pub struct Client {
+  nsp : String
+  auth : @packet.Value?
+  transport : Transport
+  out : @aqueue.Queue[Out]
+  decoder : @packet.Decoder
+  listeners : Array[(String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit)]
+  disconnect_listeners : Array[(String) -> Unit]
+  pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
+  mut next_ack_id : Int64
+  mut sid : String
+  mut engine_sid : String
+  mut connected : Bool
+  mut closed : Bool
+  mut disconnect_reason : String?
+  mut connect_error : String?
+  ready : @aqueue.Queue[Bool]
+}
+pub fn Client::disconnect(Self) -> Unit
+pub fn Client::emit(Self, String, args? : Array[@packet.Value]) -> Unit
+pub fn Client::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[@packet.Value]) -> Unit) -> Unit
+pub fn Client::id(Self) -> String
+pub fn Client::is_connected(Self) -> Bool
+pub fn Client::nsp(Self) -> String
+pub fn Client::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
+pub fn Client::on_disconnect(Self, (String) -> Unit) -> Unit
+pub fn Client::transport(Self) -> Transport
+
+type Out
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Transport {
+  Websocket
+  Polling
+}
+
+// Type aliases
+
+// Traits
