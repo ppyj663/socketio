@@ -1,0 +1,10 @@
+.DS_Store
+_build/
+target/
+.mooncakes/
+.moonagent/
+
+# Local notes and planning documents
+notes/
+plans/
+*.local.md

@@ -1,0 +1,64 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ppyj663/socketio/engineio"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn decode_polling_payload(String) -> Array[Packet] raise DecodeError
+
+pub fn decode_text_packet(String) -> Packet raise DecodeError
+
+pub fn decode_websocket_frame(Frame) -> Packet raise DecodeError
+
+pub fn encode_polling_packet(Packet) -> String
+
+pub fn encode_polling_payload(Array[Packet]) -> String
+
+pub fn encode_websocket_packet(Packet) -> Frame
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror DecodeError {
+  DecodeError(String)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Frame {
+  TextFrame(String)
+  BinaryFrame(Bytes)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Packet {
+  kind : PacketType
+  data : Payload
+}
+pub fn Packet::binary(Bytes) -> Self
+pub fn Packet::new(PacketType, data? : Payload) -> Self
+pub fn Packet::text(String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PacketType {
+  Open
+  Close
+  Ping
+  Pong
+  Message
+  Upgrade
+  Noop
+}
+pub fn PacketType::code(Self) -> Char
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Payload {
+  Empty
+  Text(String)
+  Binary(Bytes)
+}
+
+// Type aliases
+
+// Traits
