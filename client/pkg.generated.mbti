@@ -8,7 +8,7 @@ import {
 }
 
 // Values
-pub async fn with_polling(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, setup? : (Client) -> Unit) -> Unit
+pub async fn with_polling(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, setup? : (Client) -> Unit, upgrade? : Bool) -> Unit
 
 pub async fn with_websocket(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, setup? : (Client) -> Unit) -> Unit
 
@@ -21,7 +21,7 @@ pub suberror ConnectError {
 pub struct Client {
   nsp : String
   auth : @packet.Value?
-  transport : Transport
+  mut transport : Transport
   out : @aqueue.Queue[Out]
   decoder : @packet.Decoder
   listeners : Array[(String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit)]
@@ -35,7 +35,10 @@ pub struct Client {
   mut disconnect_reason : String?
   mut connect_error : String?
   ready : @aqueue.Queue[Bool]
-  polling_paused : Bool
+  mut polling_paused : Bool
+  probe_reply : @aqueue.Queue[Bool]
+  mut upgrading : Bool
+  writer_stopped : @aqueue.Queue[Bool]
   early_events : Array[@packet.Packet]
   mut buffering : Bool
 }

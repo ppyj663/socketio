@@ -18,6 +18,8 @@ enum Out {
   Text(String)
   Binary(Bytes)
   End
+  // Tells the polling writer to stop and hand the queue to the WebSocket.
+  Handover
 }
 
 ///|
@@ -25,7 +27,7 @@ enum Out {
 pub struct Client {
   nsp : String
   auth : @packet.Value?
-  transport : Transport
+  mut transport : Transport
   out : @async.Queue[Out]
   decoder : @packet.Decoder
   listeners : Array[
@@ -41,7 +43,11 @@ pub struct Client {
   mut disconnect_reason : String?
   mut connect_error : String?
   ready : @async.Queue[Bool]
-  polling_paused : Bool
+  mut polling_paused : Bool
+  // Set while an upgrade probe is waiting for its answer.
+  probe_reply : @async.Queue[Bool]
+  mut upgrading : Bool
+  writer_stopped : @async.Queue[Bool]
   // Events received before the application could register listeners.
   early_events : Array[@packet.Packet]
   mut buffering : Bool
@@ -71,6 +77,9 @@ fn Client::new(
     connect_error: None,
     ready: @async.Queue(kind=Unbounded),
     polling_paused: false,
+    probe_reply: @async.Queue(kind=Unbounded),
+    upgrading: false,
+    writer_stopped: @async.Queue(kind=Unbounded),
     early_events: [],
     buffering: true,
   }
@@ -252,6 +261,16 @@ fn Client::on_engine_packet(self : Client, packet : @engineio.Packet) -> Bool {
   match packet.kind {
     Ping => {
       self.send_engine(@engineio.Packet::new(Pong, data=packet.data))
+      true
+    }
+    Pong => {
+      if self.upgrading {
+        ignore(
+          self.probe_reply.try_put(packet.data is Text("probe")) catch {
+            _ => false
+          },
+        )
+      }
       true
     }
     Close => {
@@ -529,6 +548,7 @@ async fn Client::write_loop_ws(self : Client, ws : @websocket.Conn) -> Unit {
       Text(text) => ws.send_text(text) catch { _ => break }
       Binary(bytes) => ws.send_binary(bytes) catch { _ => break }
       End => break
+      Handover => ()
     }
   }
   ws.send_close() catch {
@@ -619,30 +639,41 @@ async fn polling_handshake(url : String) -> (String, Bool) raise ConnectError {
 ///|
 /// Sends queued packets with HTTP POST requests.
 async fn Client::polling_writer(self : Client, url : String) -> Unit {
-  let pending : Array[String] = []
   for ;; {
-    match self.out.get() {
-      End => break
-      Text(text) => pending.push(text)
-      Binary(_) => ()
-    }
+    let mut batch : Array[Out] = [self.out.get()]
     // gather packets that are already queued
     while (self.out.try_get() catch { _ => None }) is Some(item) {
+      batch.push(item)
+    }
+    if batch.iter().any(fn(item) { item is Handover }) ||
+      self.transport is Websocket {
+      batch = batch.filter(fn(item) { !(item is Handover) })
+      // Upgraded: hand the queued packets over to the WebSocket writer.
+      for item in batch {
+        self.push(item)
+      }
+      ignore(self.writer_stopped.try_put(true) catch { _ => false })
+      break
+    }
+    let pending : Array[String] = []
+    let mut ended = false
+    for item in batch {
       match item {
-        End => {
-          ignore(self.post_payload(url, pending))
-          return
-        }
+        End => ended = true
         Text(text) => pending.push(text)
-        Binary(_) => ()
+        Binary(bytes) => pending.push("b" + @base64.encode(bytes))
+        Handover => ()
       }
     }
     if !self.post_payload(url, pending) {
       self.finish("transport error")
       break
     }
-    pending.clear()
+    if ended {
+      break
+    }
   }
+  ignore(self.writer_stopped.try_put(true) catch { _ => false })
 }
 
 ///|
@@ -691,6 +722,11 @@ async fn Client::polling_reader(self : Client, url : String) -> Unit {
           }
           Some(packets) =>
             for packet in packets {
+              if packet.kind is Noop &&
+                (self.polling_paused || self.transport is Websocket) {
+                // The server ends polling with a noop after the upgrade.
+                break
+              }
               if !self.on_engine_packet(packet) {
                 break
               }
@@ -711,9 +747,11 @@ pub async fn with_polling(
   nsp~ : String = "/",
   auth~ : @packet.Value? = None,
   setup~ : (Client) -> Unit = fn(_client) { () },
+  upgrade~ : Bool = true,
 ) -> Unit {
-  let (sid, _) = polling_handshake(url)
+  let (sid, can_upgrade) = polling_handshake(url)
   let client = Client::new(nsp, auth, Polling)
+  let mut upgraded_ws : @websocket.Conn? = None
   client.engine_sid = sid
   client.send_connect()
   @async.with_task_group(async fn(group) {
@@ -722,6 +760,16 @@ pub async fn with_polling(
     let ok = match client.ready.get() {
       true => true
       false => false
+    }
+    if ok && upgrade && can_upgrade {
+      match client.upgrade(url) {
+        Some(ws) => {
+          upgraded_ws = Some(ws)
+          group.spawn_bg(async fn() { client.write_loop_ws(ws) })
+          group.spawn_bg(async fn() { client.read_loop_upgraded(ws) })
+        }
+        None => ()
+      }
     }
     if ok {
       setup(client)
@@ -741,4 +789,73 @@ pub async fn with_polling(
       None => ()
     }
   })
+  match upgraded_ws {
+    Some(ws) => ws.close()
+    None => ()
+  }
+}
+
+///|
+/// Upgrades a polling connection to WebSocket: opens a WebSocket for the
+/// same session, probes it, pauses polling and completes the upgrade.
+/// Returns the WebSocket on success. On failure the connection stays on
+/// polling and the upgrade is not retried.
+async fn Client::upgrade(self : Client, url : String) -> @websocket.Conn? {
+  let ws = @websocket.Conn::connect(
+    endpoint(url, "websocket", Some(self.engine_sid)),
+  ) catch {
+    _ => return None
+  }
+  self.upgrading = true
+  ws.send_text("2probe") catch {
+    _ => {
+      self.upgrading = false
+      ws.close()
+      return None
+    }
+  }
+  let ok = @async.with_timeout_opt(5000, async fn() {
+    match read_ws_packet(ws) {
+      Some({ kind: Pong, data: Text("probe"), }) => true
+      _ => false
+    }
+  }) catch {
+    _ => None
+  }
+  self.upgrading = false
+  if ok != Some(true) || self.closed {
+    ws.close()
+    return None
+  }
+  // Pause polling: packets are buffered until the upgrade completes. The
+  // server answers the outstanding polling GET with a noop.
+  self.polling_paused = true
+  ws.send_text("5") catch {
+    _ => {
+      ws.close()
+      self.finish("transport error")
+      return None
+    }
+  }
+  self.transport = Websocket
+  // Stop the polling writer before the WebSocket writer starts, so that
+  // packets and their binary attachments keep their order.
+  self.push(Handover)
+  ignore(self.writer_stopped.get())
+  Some(ws)
+}
+
+///|
+/// Reads Engine.IO packets from an upgraded WebSocket.
+async fn Client::read_loop_upgraded(
+  self : Client,
+  ws : @websocket.Conn,
+) -> Unit {
+  for ;; {
+    match read_ws_packet(ws) {
+      None => break
+      Some(packet) => if !self.on_engine_packet(packet) { break }
+    }
+  }
+  self.finish("transport close")
 }

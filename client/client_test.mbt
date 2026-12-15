@@ -94,9 +94,8 @@ async test "websocket client exchanges events and acknowledgements" {
     },
   )
   check_log(log, [
-    "client: id length 20", "server: connected /", "client: welcome [\"from server\"]",
-    "client: question []", "server: answer [\"answer\"]", "server: hello [\"world\"]",
-    "client: ack [\"hi\",2]",
+    "client: ack [\"hi\",2]", "client: id length 20", "client: question []", "client: welcome [\"from server\"]",
+    "server: answer [\"answer\"]", "server: connected /", "server: hello [\"world\"]",
   ])
 }
 
@@ -181,9 +180,9 @@ async test "client uses namespaces, auth, binary data and sees disconnects" {
     },
   )
   check_log(log, [
-    "client: custom connected true", "server: custom auth {\"token\":\"t1\"}", "server: custom disconnected: client namespace disconnect",
-    "server: upload [bin:010203,\"end\"]", "client: upload ack [bin:0908]", "client: disconnected: io server disconnect",
-    "client: connected after bye false",
+    "client: connected after bye false", "client: custom connected true", "client: disconnected: io server disconnect",
+    "client: upload ack [bin:0908]", "server: custom auth {\"token\":\"t1\"}", "server: custom disconnected: client namespace disconnect",
+    "server: upload [bin:010203,\"end\"]",
   ])
 }
 
@@ -221,6 +220,7 @@ async test "polling client exchanges events, acknowledgements and binary data" {
       @client.with_polling(
         "http://127.0.0.1:\{port}",
         setup=fn(client) {
+          log.push("client: transport " + transport_name(client))
           client.on("welcome", fn(args, _ack) {
             log.push("client: welcome " + describe(args))
           })
@@ -233,13 +233,6 @@ async test "polling client exchanges events, acknowledgements and binary data" {
           })
         },
         async fn(client) {
-          log.push(
-            "client: transport " +
-            (match client.transport() {
-              @client.Websocket => "websocket"
-              @client.Polling => "polling"
-            }),
-          )
           @async.sleep(100)
           client.emit_with_ack("hello", args=[@packet.Value::String("world")], fn(
             args,
@@ -263,9 +256,63 @@ async test "polling client exchanges events, acknowledgements and binary data" {
     },
   )
   check_log(log, [
-    "client: transport polling", "server: connected /", "client: welcome [\"from server\"]",
-    "client: question []", "server: answer [\"answer\"]", "server: hello [\"world\"]",
-    "server: upload [bin:010203]", "client: ack [\"hi\"]", "client: upload ack [bin:0908]",
-    "server: disconnected: client namespace disconnect", "client: connected after disconnect false",
+    "client: ack [\"hi\"]", "client: connected after disconnect false", "client: question []",
+    "client: transport websocket", "client: upload ack [bin:0908]", "client: welcome [\"from server\"]",
+    "server: answer [\"answer\"]", "server: connected /", "server: disconnected: client namespace disconnect",
+    "server: hello [\"world\"]", "server: upload [bin:010203]",
+  ])
+}
+
+///|
+fn transport_name(client : @client.Client) -> String {
+  match client.transport() {
+    @client.Websocket => "websocket"
+    @client.Polling => "polling"
+  }
+}
+
+///|
+async test "polling client upgrades to websocket unless disabled" {
+  let log : Array[String] = []
+  with_server(
+    fn(server) {
+      server.on_connection(fn(socket) {
+        socket.on("ping-me", fn(args, ack) {
+          log.push("server: ping-me " + describe_bin(args))
+          match ack {
+            Some(reply) => reply([@packet.Value::Binary(b"\x07")])
+            None => ()
+          }
+        })
+      })
+    },
+    async fn(port) {
+      @client.with_polling("http://127.0.0.1:\{port}", async fn(client) {
+        log.push("default: " + transport_name(client))
+        @async.sleep(50)
+        client.emit_with_ack(
+          "ping-me",
+          args=[@packet.Value::Binary(b"\x01\x02")],
+          fn(args) { log.push("default ack " + describe_bin(args)) },
+        )
+        @async.sleep(300)
+        log.push("default after: " + transport_name(client))
+      })
+      @client.with_polling("http://127.0.0.1:\{port}", upgrade=false, async fn(
+        client,
+      ) {
+        log.push("no upgrade: " + transport_name(client))
+        @async.sleep(300)
+        client.emit_with_ack("ping-me", fn(args) {
+          log.push("no upgrade ack " + describe_bin(args))
+        })
+        @async.sleep(300)
+        log.push("no upgrade after: " + transport_name(client))
+      })
+    },
+  )
+  check_log(log, [
+    "default ack [bin:07]", "default after: websocket", "default: websocket", "no upgrade ack [bin:07]",
+    "no upgrade after: polling", "no upgrade: polling", "server: ping-me []", "server: ping-me [bin:0102]",
   ])
 }
