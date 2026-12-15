@@ -1,0 +1,168 @@
+///|
+fn is_rejected(text : String) -> Bool {
+  (Some(decode_string(text)) catch { _ => None }) is None
+}
+
+///|
+test "reserved event names are rejected, numeric event names are accepted" {
+  for
+    name in [
+      "connect", "connect_error", "disconnect", "disconnecting", "newListener", "removeListener",
+    ] {
+    assert_true(is_rejected("2[\"" + name + "\"]"))
+    assert_true(
+      is_rejected("51-[\"" + name + "\",{\"_placeholder\":true,\"num\":0}]"),
+    )
+  }
+  // names that merely contain a reserved word are ordinary events
+  assert_false(is_rejected("2[\"connect2\"]"))
+  assert_false(is_rejected("2[\"disconnecting \"]"))
+  let numeric = decode_string("2[1,\"x\"]")
+  assert_true(numeric.kind is Event)
+  match numeric.data {
+    Some(Array([Number(n, ..), String("x")])) => inspect(n, content="1")
+    _ => fail("numeric event name should be kept")
+  }
+}
+
+///|
+test "event names that are not strings or numbers are rejected" {
+  for
+    bad in [
+      "2[true]", "2[null]", "2[{\"a\":1}]", "2[[\"a\"]]", "2[\"a\"", "2[\"a\",]",
+    ] {
+    if !is_rejected(bad) {
+      fail("should reject \{bad}")
+    }
+  }
+}
+
+///|
+test "payload types of CONNECT, DISCONNECT, ACK and CONNECT_ERROR are checked" {
+  // CONNECT carries an object or nothing
+  assert_false(is_rejected("0"))
+  assert_false(is_rejected("0{\"token\":\"abc\"}"))
+  for bad in ["0[]", "0\"x\"", "0null", "0{\"a\":"] {
+    if !is_rejected(bad) {
+      fail("should reject \{bad}")
+    }
+  }
+  // DISCONNECT carries nothing
+  assert_false(is_rejected("1"))
+  assert_false(is_rejected("1/admin,"))
+  for bad in ["1[]", "1\"x\"", "1{\"a\":1}"] {
+    if !is_rejected(bad) {
+      fail("should reject \{bad}")
+    }
+  }
+  // ACK carries an array, which may be empty
+  assert_false(is_rejected("3[]"))
+  inspect(encode_header(decode_string("312[]")), content="312[]")
+  for bad in ["3{}", "3\"x\"", "3null", "361-"] {
+    if !is_rejected(bad) {
+      fail("should reject \{bad}")
+    }
+  }
+  // CONNECT_ERROR carries a string or an object
+  inspect(
+    encode_header(decode_string("4\"Not authorized\"")),
+    content="4\"Not authorized\"",
+  )
+  assert_false(is_rejected("4/admin,{\"message\":\"Invalid namespace\"}"))
+  for bad in ["4[]", "4null", "4true"] {
+    if !is_rejected(bad) {
+      fail("should reject \{bad}")
+    }
+  }
+}
+
+///|
+test "binary attachment counts must be positive integers" {
+  for
+    bad in [
+      "50-[\"a\"]", "5-[\"a\"]", "5a-[\"a\"]", "51", "51-[\"a\"", "5 1-[\"a\"]",
+      "5-1-[\"a\"]",
+    ] {
+    if !is_rejected(bad) {
+      fail("should reject \{bad}")
+    }
+  }
+  let p = decode_string("52-/admin,7[\"a\",{\"_placeholder\":true,\"num\":0}]")
+  debug_inspect(p.attachments, content="Some(2)")
+  inspect(p.nsp, content="/admin")
+  debug_inspect(p.id, content="Some(7)")
+}
+
+///|
+test "decoder limits the number of attachments per packet" {
+  let header = "51-[\"a\",{\"_placeholder\":true,\"num\":0}]"
+  let strict = Decoder::new(max_attachments=0)
+  let mut failed = false
+  try strict.add_text(header) |> ignore catch {
+    _ => failed = true
+  }
+  assert_true(failed)
+  // exactly the limit is allowed
+  let exact = Decoder::new(max_attachments=1)
+  assert_true(exact.add_text(header) is None)
+  assert_true(exact.add_binary(b"\x01") is Some(_))
+  // the default limit is 10
+  let eleven = "511-[\"a\",{\"_placeholder\":true,\"num\":0}]"
+  let default_decoder = Decoder::new()
+  let mut too_many = false
+  try default_decoder.add_text(eleven) |> ignore catch {
+    _ => too_many = true
+  }
+  assert_true(too_many)
+  let ten = Decoder::new(max_attachments=11)
+  assert_true(ten.add_text(eleven) is None)
+}
+
+///|
+test "attachments are reassembled in placeholder order and nested values" {
+  let dec = Decoder::new()
+  assert_true(
+    dec.add_text(
+      "52-[\"upload\",{\"file\":{\"_placeholder\":true,\"num\":1}},[{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]]",
+    )
+    is None,
+  )
+  assert_true(dec.is_reconstructing())
+  assert_true(dec.add_binary(b"\xaa") is None)
+  assert_true(dec.is_reconstructing())
+  let p = dec.add_binary(b"\xbb\xcc").unwrap()
+  assert_false(dec.is_reconstructing())
+  match p.data {
+    Some(
+      Array(
+        [String("upload"), Object(file), Array([Binary(first), Binary(second)])],
+      ),
+    ) => {
+      match file.get("file") {
+        Some(Binary(b)) => assert_true(b == b"\xbb\xcc")
+        _ => fail("nested placeholder not reconstructed")
+      }
+      assert_true(first == b"\xaa")
+      assert_true(second == b"\xbb\xcc")
+    }
+    _ => fail("unexpected payload shape")
+  }
+  // the decoder can be reused for the next packet
+  let next = dec.add_text("2[\"after\"]").unwrap()
+  inspect(encode_header(next), content="2[\"after\"]")
+}
+
+///|
+test "namespaces are read up to the comma and acknowledgement ids follow" {
+  let p = decode_string("2/admin/sub,42[\"a\"]")
+  inspect(p.nsp, content="/admin/sub")
+  debug_inspect(p.id, content="Some(42)")
+  // without a comma, the rest of the packet is the namespace, so an EVENT
+  // without payload is invalid
+  assert_true(is_rejected("2/admin[\"a\"]"))
+  // CONNECT without payload may omit the comma
+  inspect(decode_string("0/admin/sub").nsp, content="/admin/sub")
+  // a packet type followed only by an id has no payload
+  assert_true(is_rejected("212"))
+  assert_false(is_rejected("012"))
+}
