@@ -1,6 +1,6 @@
 ///|
 /// A live WebSocket connection attached to a session.
-pub struct WsLink {
+priv struct WsLink {
   conn : @websocket.Conn
   out : @async.Queue[WsOut]
 }

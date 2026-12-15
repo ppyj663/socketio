@@ -75,7 +75,6 @@ async fn Server::handle_polling(
           PollPackets(packets) =>
             respond(conn, 200, @engineio.encode_polling_payload(packets))
           PollStatus(code) => respond(conn, code, "bad request")
-          PollIgnore => ()
         }
       } else if request.meth is Post {
         let ct = request.headers.get("content-type")
@@ -95,7 +94,6 @@ async fn Server::handle_polling(
         match session.post(self, body) {
           PostOk => respond(conn, 200, "ok", content_type="text/html")
           PostStatus(code) => respond(conn, code, "bad request")
-          PostIgnore => ()
         }
       } else {
         respond(conn, 400, "bad request")

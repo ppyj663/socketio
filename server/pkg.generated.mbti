@@ -3,7 +3,6 @@ package "ppyj663/socketio/server"
 
 import {
   "moonbitlang/async/aqueue",
-  "moonbitlang/async/websocket",
   "moonbitlang/core/debug",
   "ppyj663/socketio/engineio",
   "ppyj663/socketio/packet",
@@ -14,15 +13,7 @@ import {
 // Errors
 
 // Types and methods
-pub struct Client {
-  session : Session
-  server : Server
-  decoder : @packet.Decoder
-  sockets : Map[String, Socket]
-  mut joined_once : Bool
-  mut closed : Bool
-  started_at : Int64
-}
+type Client
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Mode {
@@ -40,18 +31,10 @@ pub(all) struct Options {
 pub fn Options::new(ping_interval? : Int32, ping_timeout? : Int32, max_payload? : Int32, connect_timeout? : Int32, upgrade_timeout? : Int32) -> Self
 
 #derive(@debug.Debug)
-pub(all) enum PollReply {
-  PollPackets(Array[@engineio.Packet])
-  PollStatus(Int32)
-  PollIgnore
-}
+type PollReply
 
 #derive(@debug.Debug)
-pub(all) enum PostReply {
-  PostOk
-  PostStatus(Int32)
-  PostIgnore
-}
+type PostReply
 
 pub struct Server {
   options : Options
@@ -91,10 +74,7 @@ pub fn Session::id(Self) -> String
 pub fn Session::is_closed(Self) -> Bool
 pub fn Session::send_message(Self, @engineio.Payload) -> Unit
 
-pub(all) struct SessionHandler {
-  on_message : (@engineio.Payload) -> Unit
-  on_close : () -> Unit
-}
+type SessionHandler
 
 pub struct Socket {
   sid : String
@@ -119,20 +99,9 @@ pub fn Socket::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -
 pub fn Socket::on_disconnect(Self, (String) -> Unit) -> Unit
 
 #derive(Eq, @debug.Debug)
-pub(all) enum TransportKind {
-  Polling
-  Websocket
-}
+type TransportKind
 
-pub struct WsLink {
-  conn : @websocket.Conn
-  out : @aqueue.Queue[WsOut]
-}
-
-pub(all) enum WsOut {
-  WsFrame(@engineio.Frame)
-  WsClose
-}
+type WsOut
 
 // Type aliases
 

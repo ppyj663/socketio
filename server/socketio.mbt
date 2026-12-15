@@ -18,7 +18,7 @@ pub struct Socket {
 
 ///|
 /// The Socket.IO state of one Engine.IO session.
-pub struct Client {
+struct Client {
   session : Session
   server : Server
   decoder : @packet.Decoder

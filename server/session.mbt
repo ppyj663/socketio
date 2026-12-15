@@ -1,14 +1,14 @@
 ///|
 /// The transport currently used by an Engine.IO session.
 #derive(Eq, Debug)
-pub(all) enum TransportKind {
+enum TransportKind {
   Polling
   Websocket
 }
 
 ///|
 /// Items delivered to the writer task of a WebSocket connection.
-pub(all) enum WsOut {
+enum WsOut {
   WsFrame(@engineio.Frame)
   WsClose
 }
@@ -16,23 +16,21 @@ pub(all) enum WsOut {
 ///|
 /// What an HTTP long-polling GET should answer.
 #derive(Debug)
-pub(all) enum PollReply {
+enum PollReply {
   PollPackets(Array[@engineio.Packet])
   PollStatus(Int32)
-  PollIgnore
 }
 
 ///|
 #derive(Debug)
-pub(all) enum PostReply {
+enum PostReply {
   PostOk
   PostStatus(Int32)
-  PostIgnore
 }
 
 ///|
 /// Callbacks from an Engine.IO session to the layer above it.
-pub(all) struct SessionHandler {
+struct SessionHandler {
   on_message : (@engineio.Payload) -> Unit
   on_close : () -> Unit
 }
