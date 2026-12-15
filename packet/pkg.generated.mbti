@@ -1,0 +1,83 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ppyj663/socketio/packet"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn decode_string(String) -> Packet raise DecodeError
+
+pub fn encode(Packet) -> Array[Encoded]
+
+pub fn encode_header(Packet) -> String
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror DecodeError {
+  DecodeError(String)
+}
+
+// Types and methods
+pub struct Decoder {
+  mut pending : Packet?
+  buffers : Array[Bytes]
+  max_attachments : Int32
+}
+pub fn Decoder::add_binary(Self, Bytes) -> Packet? raise DecodeError
+pub fn Decoder::add_text(Self, String) -> Packet? raise DecodeError
+pub fn Decoder::is_reconstructing(Self) -> Bool
+pub fn Decoder::new(max_attachments? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Encoded {
+  Text(String)
+  Binary(Bytes)
+}
+
+#derive(@debug.Debug)
+pub(all) struct Packet {
+  kind : PacketType
+  nsp : String
+  data : Value?
+  id : Int64?
+  attachments : Int32?
+}
+pub fn Packet::new(PacketType, nsp? : String, data? : Value?, id? : Int64?) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PacketType {
+  Connect
+  Disconnect
+  Event
+  Ack
+  ConnectError
+  BinaryEvent
+  BinaryAck
+}
+pub fn PacketType::code(Self) -> Int32
+
+#derive(@debug.Debug)
+pub(all) enum Value {
+  Null
+  Bool(Bool)
+  Number(Double, repr~ : String?)
+  String(String)
+  Array(Array[Value])
+  Object(Map[String, Value])
+  Binary(Bytes)
+}
+pub fn Value::equal(Self, Self) -> Bool
+pub fn Value::from_json(@json.Json) -> Self
+pub fn Value::has_binary(Self) -> Bool
+pub fn Value::is_object(Self) -> Bool
+pub fn Value::number(Double) -> Self
+pub fn Value::parse(String) -> Self?
+pub fn Value::stringify(Self) -> String
+pub fn Value::to_json(Self) -> @json.Json
+pub impl Eq for Value
+
+// Type aliases
+
+// Traits
