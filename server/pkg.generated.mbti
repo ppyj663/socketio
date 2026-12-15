@@ -1,0 +1,131 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "ppyj663/socketio/server"
+
+import {
+  "moonbitlang/async/aqueue",
+  "moonbitlang/async/websocket",
+  "moonbitlang/core/debug",
+  "ppyj663/socketio/engineio",
+  "ppyj663/socketio/packet",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct Client {
+  session : Session
+  server : Server
+  decoder : @packet.Decoder
+  sockets : Map[String, Socket]
+  mut joined_once : Bool
+  mut closed : Bool
+  started_at : Int64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Mode {
+  EngineIO
+  SocketIO
+}
+
+pub(all) struct Options {
+  ping_interval : Int32
+  ping_timeout : Int32
+  max_payload : Int32
+  connect_timeout : Int32
+  upgrade_timeout : Int32
+}
+pub fn Options::new(ping_interval? : Int32, ping_timeout? : Int32, max_payload? : Int32, connect_timeout? : Int32, upgrade_timeout? : Int32) -> Self
+
+#derive(@debug.Debug)
+pub(all) enum PollReply {
+  PollPackets(Array[@engineio.Packet])
+  PollStatus(Int32)
+  PollIgnore
+}
+
+#derive(@debug.Debug)
+pub(all) enum PostReply {
+  PostOk
+  PostStatus(Int32)
+  PostIgnore
+}
+
+pub struct Server {
+  options : Options
+  mode : Mode
+  path : String
+  sessions : Map[String, Session]
+  namespaces : Array[String]
+  mut on_connect : ((Socket) -> Unit)?
+  mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
+}
+pub fn Server::add_namespace(Self, String) -> Unit
+pub async fn Server::listen(Self, String) -> Unit
+pub fn Server::new(Mode, options? : Options, path? : String?) -> Self
+pub fn Server::on_connection(Self, (Socket) -> Unit) -> Unit
+pub fn Server::on_message(Self, (Session, @engineio.Payload) -> Unit) -> Unit
+
+pub struct Session {
+  sid : String
+  mut transport : TransportKind
+  outbox : Array[@engineio.Packet]
+  mut closed : Bool
+  mut poll_waiting : Bool
+  poll_signal : @aqueue.Queue[Bool]
+  mut post_active : Bool
+  mut ws_out : @aqueue.Queue[WsOut]?
+  mut upgraded : Bool
+  mut upgrade_ws : @aqueue.Queue[WsOut]?
+  mut probe_ok : Bool
+  mut next_ping_at : Int64
+  mut pong_deadline : Int64
+  mut awaiting_pong : Bool
+  mut handler : SessionHandler?
+}
+pub fn Session::close(Self) -> Unit
+pub fn Session::id(Self) -> String
+pub fn Session::is_closed(Self) -> Bool
+pub fn Session::send_message(Self, @engineio.Payload) -> Unit
+
+pub(all) struct SessionHandler {
+  on_message : (@engineio.Payload) -> Unit
+  on_close : () -> Unit
+}
+
+pub struct Socket {
+  sid : String
+  nsp : String
+  auth : @packet.Value?
+  client : Client
+  mut connected : Bool
+  listeners : Array[(String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit)]
+}
+pub fn Socket::auth(Self) -> @packet.Value?
+pub fn Socket::disconnect(Self) -> Unit
+pub fn Socket::emit(Self, String, args? : Array[@packet.Value], id? : Int64?) -> Unit
+pub fn Socket::id(Self) -> String
+pub fn Socket::nsp(Self) -> String
+pub fn Socket::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TransportKind {
+  Polling
+  Websocket
+}
+
+pub struct WsLink {
+  conn : @websocket.Conn
+  out : @aqueue.Queue[WsOut]
+}
+
+pub(all) enum WsOut {
+  WsFrame(@engineio.Frame)
+  WsClose
+}
+
+// Type aliases
+
+// Traits

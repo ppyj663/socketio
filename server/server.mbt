@@ -1,0 +1,218 @@
+///|
+/// Configuration of an Engine.IO / Socket.IO server.
+pub(all) struct Options {
+  ping_interval : Int32
+  ping_timeout : Int32
+  max_payload : Int32
+  connect_timeout : Int32
+  upgrade_timeout : Int32
+}
+
+///|
+pub fn Options::new(
+  ping_interval~ : Int32 = 25000,
+  ping_timeout~ : Int32 = 20000,
+  max_payload~ : Int32 = 1000000,
+  connect_timeout~ : Int32 = 45000,
+  upgrade_timeout~ : Int32 = 10000,
+) -> Options {
+  {
+    ping_interval,
+    ping_timeout,
+    max_payload,
+    connect_timeout,
+    upgrade_timeout,
+  }
+}
+
+///|
+/// Which protocol is served on top of Engine.IO.
+#derive(Eq, Debug)
+pub(all) enum Mode {
+  EngineIO
+  SocketIO
+}
+
+///|
+pub struct Server {
+  options : Options
+  mode : Mode
+  path : String
+  sessions : Map[String, Session]
+  namespaces : Array[String]
+  mut on_connect : ((Socket) -> Unit)?
+  mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
+}
+
+///|
+pub fn Server::new(
+  mode : Mode,
+  options~ : Options = Options::new(),
+  path~ : String? = None,
+) -> Server {
+  let p = match path {
+    Some(p) => p
+    None =>
+      match mode {
+        EngineIO => "/engine.io/"
+        SocketIO => "/socket.io/"
+      }
+  }
+  {
+    options,
+    mode,
+    path: p,
+    sessions: Map([]),
+    namespaces: ["/"],
+    on_connect: None,
+    on_engine_message: None,
+  }
+}
+
+///|
+fn Server::handshake_json(
+  self : Server,
+  sid : String,
+  transport : TransportKind,
+) -> String {
+  let upgrades = match transport {
+    Polling => "[\"websocket\"]"
+    Websocket => "[]"
+  }
+  "{\"sid\":\"\{sid}\",\"upgrades\":\{upgrades},\"pingInterval\":\{self.options.ping_interval},\"pingTimeout\":\{self.options.ping_timeout},\"maxPayload\":\{self.options.max_payload}}"
+}
+
+///|
+fn Server::new_session(self : Server, transport : TransportKind) -> Session {
+  let mut sid = generate_sid()
+  while self.sessions.contains(sid) {
+    sid = generate_sid()
+  }
+  let session = Session::new(sid, transport)
+  self.sessions[sid] = session
+  session.start_heartbeat(self)
+  session
+}
+
+///|
+/// Removes closed sessions.
+fn Server::sweep(self : Server) -> Unit {
+  let dead : Array[String] = []
+  for sid, s in self.sessions {
+    if s.closed {
+      dead.push(sid)
+    }
+  }
+  for sid in dead {
+    self.sessions.remove(sid)
+  }
+}
+
+///|
+async fn respond(
+  conn : @http.ServerConnection,
+  status : Int32,
+  body : String,
+  content_type~ : String = "text/plain; charset=UTF-8",
+) -> Unit {
+  let reason = match status {
+    200 => "OK"
+    400 => "Bad Request"
+    404 => "Not Found"
+    _ => "Error"
+  }
+  conn
+  ..send_response(
+    status,
+    reason,
+    extra_headers=Map([("Content-Type", content_type)]),
+  )
+  ..write_string(body)
+  .end_response()
+}
+
+///|
+/// Registers a namespace that clients may connect to.
+pub fn Server::add_namespace(self : Server, name : String) -> Unit {
+  if !self.namespaces.contains(name) {
+    self.namespaces.push(name)
+  }
+}
+
+///|
+/// Sets the callback invoked when a client connects to a namespace.
+pub fn Server::on_connection(
+  self : Server,
+  callback : (Socket) -> Unit,
+) -> Unit {
+  self.on_connect = Some(callback)
+}
+
+///|
+/// Periodic heartbeat and timeout checks.
+async fn Server::timer_loop(self : Server) -> Unit {
+  for ;; {
+    @async.sleep(2)
+    let now = @async.now()
+    let sessions : Array[Session] = []
+    for _, s in self.sessions {
+      sessions.push(s)
+    }
+    for s in sessions {
+      s.tick(self, now) |> ignore
+    }
+    if self.mode is SocketIO {
+      check_connect_timeouts(self)
+    }
+    self.sweep()
+  }
+}
+
+///|
+/// Serves Engine.IO / Socket.IO on `addr` (for example `127.0.0.1:3000`).
+pub async fn Server::listen(self : Server, addr : String) -> Unit {
+  let http_server = @http.Server(@socket.Addr::parse(addr))
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() { self.timer_loop() })
+    group.spawn_bg(async fn() { run_deferred_connects() })
+    for ;; {
+      let (conn, _) = http_server.accept()
+      group.spawn_bg(async fn() {
+        defer conn.close()
+        for ;; {
+          let request = conn.read_request() catch { _ => break }
+          self.handle_request(request, conn)
+          if request.headers.get("upgrade") is Some(_) {
+            break
+          }
+        }
+      })
+    }
+  })
+}
+
+///|
+/// Sets the callback invoked for every Engine.IO `message` packet.
+pub fn Server::on_message(
+  self : Server,
+  callback : (Session, @engineio.Payload) -> Unit,
+) -> Unit {
+  self.on_engine_message = Some(callback)
+}
+
+///|
+fn Server::attach_layer(self : Server, session : Session) -> Unit {
+  if self.mode is SocketIO {
+    self.attach_socketio(session)
+  } else {
+    session.handler = Some({
+      on_message: fn(payload) {
+        match self.on_engine_message {
+          Some(cb) => cb(session, payload)
+          None => ()
+        }
+      },
+      on_close: fn() {  },
+    })
+  }
+}

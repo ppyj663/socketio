@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/async",
+  "moonbitlang/async/http",
+  "moonbitlang/async/websocket",
+  "moonbitlang/async/socket",
+  "moonbitlang/core/random",
+  "ppyj663/socketio/engineio",
+  "ppyj663/socketio/packet",
+}
+
+supported_targets = "native"
