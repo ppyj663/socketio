@@ -17,6 +17,10 @@ async fn main {
     clients.push(socket)
     println("client \{socket.id()} joined \{socket.nsp()}")
     socket.on("chat", fn(args, ack) {
+      // Forget clients that have disconnected since the last message.
+      let live = clients.filter(fn(peer) { peer.is_connected() })
+      clients.clear()
+      clients.append(live)
       for peer in clients {
         if peer.nsp() == socket.nsp() {
           peer.emit("chat", args~)

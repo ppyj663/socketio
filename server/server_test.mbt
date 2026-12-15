@@ -125,3 +125,49 @@ async test "acknowledgements sent by the client reach the server callback" {
     },
   )
 }
+
+///|
+async test "is_connected reflects namespace and transport disconnects" {
+  let states : Array[String] = []
+  let seen : Array[@server.Socket] = []
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.on_connection(fn(socket) { seen.push(socket) })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let mut first : TestClient? = None
+    for _ in 0..<50 {
+      @async.sleep(100)
+      first = Some(TestClient::connect(port)) catch { _ => None }
+      if first is Some(_) {
+        break
+      }
+    }
+    let c1 = first.unwrap()
+    @async.sleep(50)
+    states.push("joined=" + seen[0].is_connected().to_string())
+    // the client leaves the namespace
+    c1.ws.send_text("41")
+    @async.sleep(200)
+    states.push(
+      "after namespace disconnect=" + seen[0].is_connected().to_string(),
+    )
+    c1.ws.close()
+    // a second client whose transport drops
+    let c2 = TestClient::connect(port)
+    @async.sleep(50)
+    states.push("second joined=" + seen[1].is_connected().to_string())
+    c2.ws.close()
+    @async.sleep(200)
+    states.push("after transport close=" + seen[1].is_connected().to_string())
+    inspect(
+      states.join("; "),
+      content="joined=true; after namespace disconnect=false; second joined=true; after transport close=false",
+    )
+    group.return_immediately(())
+  })
+}

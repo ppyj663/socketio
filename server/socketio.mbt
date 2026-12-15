@@ -37,6 +37,14 @@ pub fn Socket::nsp(self : Socket) -> String {
 }
 
 ///|
+/// Whether this socket is still connected to its namespace. Returns false
+/// once the client or the server has left the namespace, or once the
+/// underlying connection has been closed.
+pub fn Socket::is_connected(self : Socket) -> Bool {
+  self.connected && !self.client.closed && !self.client.session.closed
+}
+
+///|
 /// The payload sent by the client in its CONNECT packet, if any.
 pub fn Socket::auth(self : Socket) -> @packet.Value? {
   self.auth
