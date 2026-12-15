@@ -41,6 +41,10 @@ pub struct Client {
   mut disconnect_reason : String?
   mut connect_error : String?
   ready : @async.Queue[Bool]
+  polling_paused : Bool
+  // Events received before the application could register listeners.
+  early_events : Array[@packet.Packet]
+  mut buffering : Bool
 }
 
 ///|
@@ -66,6 +70,9 @@ fn Client::new(
     disconnect_reason: None,
     connect_error: None,
     ready: @async.Queue(kind=Unbounded),
+    polling_paused: false,
+    early_events: [],
+    buffering: true,
   }
 }
 
@@ -329,35 +336,63 @@ fn Client::on_packet(self : Client, packet : @packet.Packet) -> Unit {
         }
         return
       }
-      if args.length() == 0 {
+      if self.buffering {
+        self.early_events.push(packet)
         return
       }
-      let name = match args[0] {
-        String(s) => s
-        other => other.stringify()
-      }
-      let rest = args[1:].to_owned()
-      let ack : ((Array[@packet.Value]) -> Unit)? = match packet.id {
-        Some(id) =>
-          Some(fn(reply) {
-            self.send_packet(
-              @packet.Packet::new(
-                Ack,
-                nsp=self.nsp,
-                data=Some(Array(reply)),
-                id=Some(id),
-              ),
-            )
-          })
-        None => None
-      }
-      for (n, listener) in self.listeners {
-        if n == name {
-          listener(rest, ack)
-        }
-      }
+      self.dispatch_event(packet)
     }
     _ => ()
+  }
+}
+
+///|
+/// Calls the listeners registered for an EVENT packet.
+fn Client::dispatch_event(self : Client, packet : @packet.Packet) -> Unit {
+  let args = match packet.data {
+    Some(Array(items)) => items
+    _ => []
+  }
+  if args.length() == 0 {
+    return
+  }
+  let name = match args[0] {
+    String(s) => s
+    other => other.stringify()
+  }
+  let rest = args[1:].to_owned()
+  let ack : ((Array[@packet.Value]) -> Unit)? = match packet.id {
+    Some(id) =>
+      Some(fn(reply) {
+        self.send_packet(
+          @packet.Packet::new(
+            Ack,
+            nsp=self.nsp,
+            data=Some(Array(reply)),
+            id=Some(id),
+          ),
+        )
+      })
+    None => None
+  }
+  for (n, listener) in self.listeners {
+    if n == name {
+      listener(rest, ack)
+    }
+  }
+}
+
+///|
+/// Delivers events that arrived before `setup` registered listeners.
+fn Client::stop_buffering(self : Client) -> Unit {
+  self.buffering = false
+  let events = self.early_events.copy()
+  self.early_events.clear()
+  for packet in events {
+    if self.closed {
+      break
+    }
+    self.dispatch_event(packet)
   }
 }
 
@@ -406,6 +441,7 @@ pub async fn with_websocket(
   body : async (Client) -> Unit,
   nsp~ : String = "/",
   auth~ : @packet.Value? = None,
+  setup~ : (Client) -> Unit = fn(_client) { () },
 ) -> Unit {
   let client = Client::new(nsp, auth, Websocket)
   let ws = @websocket.Conn::connect(endpoint(url, "websocket", None)) catch {
@@ -423,6 +459,8 @@ pub async fn with_websocket(
         )
     }
     if failure is None {
+      setup(client)
+      client.stop_buffering()
       body(client)
     }
     client.disconnect()
@@ -496,4 +534,211 @@ async fn Client::write_loop_ws(self : Client, ws : @websocket.Conn) -> Unit {
   ws.send_close() catch {
     _ => ()
   }
+}
+
+///|
+fn handshake_upgrades(payload : String) -> Array[String] {
+  let upgrades : Array[String] = []
+  match @packet.Value::parse(payload) {
+    Some(Object(fields)) =>
+      match fields.get("upgrades") {
+        Some(Array(items)) =>
+          for item in items {
+            match item {
+              String(s) => upgrades.push(s)
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+    _ => ()
+  }
+  upgrades
+}
+
+///|
+/// HTTP long-polling endpoint.
+fn polling_endpoint(base : String, sid : String?) -> String {
+  let mut root = base
+  if root.has_suffix("/") {
+    root = root[:root.length() - 1].to_owned()
+  }
+  if root.has_prefix("ws://") {
+    root = "http://" + root[5:].to_owned()
+  } else if root.has_prefix("wss://") {
+    root = "https://" + root[6:].to_owned()
+  }
+  let mut url = root + "/socket.io/?EIO=4&transport=polling"
+  match sid {
+    Some(s) => url = url + "&sid=" + s
+    None => ()
+  }
+  url
+}
+
+///|
+/// Splits a polling payload into Engine.IO packets.
+fn decode_polling(body : String) -> Array[@engineio.Packet]? {
+  if body.length() == 0 {
+    return Some([])
+  }
+  Some(@engineio.decode_polling_payload(body)) catch {
+    _ => None
+  }
+}
+
+///|
+/// Performs the polling handshake and returns the session id and whether the
+/// server offers an upgrade to WebSocket.
+async fn polling_handshake(url : String) -> (String, Bool) raise ConnectError {
+  let (response, body) = @http.get(polling_endpoint(url, None)) catch {
+    _ => raise ConnectError("cannot reach server")
+  }
+  if response.code != 200 {
+    raise ConnectError(
+      "handshake failed with status " + response.code.to_string(),
+    )
+  }
+  let text = body.text() catch { _ => raise ConnectError("invalid handshake") }
+  let packets = match decode_polling(text) {
+    Some(p) => p
+    None => raise ConnectError("invalid handshake")
+  }
+  if packets.length() == 0 || !(packets[0].kind is Open) {
+    raise ConnectError("invalid handshake")
+  }
+  match packets[0].data {
+    Text(payload) => {
+      let sid = handshake_sid(payload)
+      (sid, handshake_upgrades(payload).contains("websocket"))
+    }
+    _ => raise ConnectError("invalid handshake")
+  }
+}
+
+///|
+/// Sends queued packets with HTTP POST requests.
+async fn Client::polling_writer(self : Client, url : String) -> Unit {
+  let pending : Array[String] = []
+  for ;; {
+    match self.out.get() {
+      End => break
+      Text(text) => pending.push(text)
+      Binary(_) => ()
+    }
+    // gather packets that are already queued
+    while (self.out.try_get() catch { _ => None }) is Some(item) {
+      match item {
+        End => {
+          ignore(self.post_payload(url, pending))
+          return
+        }
+        Text(text) => pending.push(text)
+        Binary(_) => ()
+      }
+    }
+    if !self.post_payload(url, pending) {
+      self.finish("transport error")
+      break
+    }
+    pending.clear()
+  }
+}
+
+///|
+async fn Client::post_payload(
+  self : Client,
+  url : String,
+  pending : Array[String],
+) -> Bool {
+  if pending.length() == 0 {
+    return true
+  }
+  let payload = pending.join("\u001e")
+  let result = @http.post(polling_endpoint(url, Some(self.engine_sid)), payload) catch {
+    _ => return false
+  }
+  result.0.code == 200
+}
+
+///|
+/// Receives packets with HTTP long-polling GET requests.
+async fn Client::polling_reader(self : Client, url : String) -> Unit {
+  while !self.closed && !self.polling_paused {
+    let result = Some(@http.get(polling_endpoint(url, Some(self.engine_sid)))) catch {
+      _ => None
+    }
+    match result {
+      None => {
+        if !self.polling_paused {
+          self.finish("transport error")
+        }
+        break
+      }
+      Some((response, body)) => {
+        if self.polling_paused {
+          break
+        }
+        if response.code != 200 {
+          self.finish("transport close")
+          break
+        }
+        let text = body.text() catch { _ => "" }
+        match decode_polling(text) {
+          None => {
+            self.finish("parse error")
+            break
+          }
+          Some(packets) =>
+            for packet in packets {
+              if !self.on_engine_packet(packet) {
+                break
+              }
+            }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Runs `body` with a client connected over HTTP long-polling.
+///
+/// The arguments have the same meaning as for `with_websocket`.
+pub async fn with_polling(
+  url : String,
+  body : async (Client) -> Unit,
+  nsp~ : String = "/",
+  auth~ : @packet.Value? = None,
+  setup~ : (Client) -> Unit = fn(_client) { () },
+) -> Unit {
+  let (sid, _) = polling_handshake(url)
+  let client = Client::new(nsp, auth, Polling)
+  client.engine_sid = sid
+  client.send_connect()
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() { client.polling_writer(url) })
+    group.spawn_bg(async fn() { client.polling_reader(url) })
+    let ok = match client.ready.get() {
+      true => true
+      false => false
+    }
+    if ok {
+      setup(client)
+      client.stop_buffering()
+      body(client)
+    }
+    let failure = if ok {
+      None
+    } else {
+      Some(client.connect_error.unwrap_or("connection closed during handshake"))
+    }
+    client.disconnect()
+    @async.sleep(100)
+    group.return_immediately(())
+    match failure {
+      Some(message) => raise ConnectError(message)
+      None => ()
+    }
+  })
 }

@@ -8,7 +8,9 @@ import {
 }
 
 // Values
-pub async fn with_websocket(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?) -> Unit
+pub async fn with_polling(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, setup? : (Client) -> Unit) -> Unit
+
+pub async fn with_websocket(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, setup? : (Client) -> Unit) -> Unit
 
 // Errors
 pub suberror ConnectError {
@@ -33,6 +35,9 @@ pub struct Client {
   mut disconnect_reason : String?
   mut connect_error : String?
   ready : @aqueue.Queue[Bool]
+  polling_paused : Bool
+  early_events : Array[@packet.Packet]
+  mut buffering : Bool
 }
 pub fn Client::disconnect(Self) -> Unit
 pub fn Client::emit(Self, String, args? : Array[@packet.Value]) -> Unit

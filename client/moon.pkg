@@ -1,6 +1,7 @@
 import {
   "moonbitlang/async",
   "moonbitlang/async/websocket",
+  "moonbitlang/async/http",
   "ppyj663/socketio/engineio",
   "ppyj663/socketio/packet",
 }

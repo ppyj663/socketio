@@ -65,26 +65,31 @@ async test "websocket client exchanges events and acknowledgements" {
       })
     },
     async fn(port) {
-      @client.with_websocket("http://127.0.0.1:\{port}", async fn(client) {
-        log.push("client: id length " + client.id().length().to_string())
-        client.on("welcome", fn(args, _ack) {
-          log.push("client: welcome " + describe(args))
-        })
-        client.on("question", fn(args, ack) {
-          log.push("client: question " + describe(args))
-          match ack {
-            Some(reply) => reply([String("answer")])
-            None => ()
-          }
-        })
-        @async.sleep(100)
-        client.emit_with_ack("hello", args=[@packet.Value::String("world")], fn(
-          args,
-        ) {
-          log.push("client: ack " + describe(args))
-        })
-        @async.sleep(300)
-      })
+      @client.with_websocket(
+        "http://127.0.0.1:\{port}",
+        setup=fn(client) {
+          client.on("welcome", fn(args, _ack) {
+            log.push("client: welcome " + describe(args))
+          })
+          client.on("question", fn(args, ack) {
+            log.push("client: question " + describe(args))
+            match ack {
+              Some(reply) => reply([String("answer")])
+              None => ()
+            }
+          })
+        },
+        async fn(client) {
+          log.push("client: id length " + client.id().length().to_string())
+          @async.sleep(100)
+          client.emit_with_ack("hello", args=[@packet.Value::String("world")], fn(
+            args,
+          ) {
+            log.push("client: ack " + describe(args))
+          })
+          @async.sleep(300)
+        },
+      )
       @async.sleep(100)
     },
   )
@@ -179,5 +184,88 @@ async test "client uses namespaces, auth, binary data and sees disconnects" {
     "client: custom connected true", "server: custom auth {\"token\":\"t1\"}", "server: custom disconnected: client namespace disconnect",
     "server: upload [bin:010203,\"end\"]", "client: upload ack [bin:0908]", "client: disconnected: io server disconnect",
     "client: connected after bye false",
+  ])
+}
+
+///|
+async test "polling client exchanges events, acknowledgements and binary data" {
+  let log : Array[String] = []
+  with_server(
+    fn(server) {
+      server.on_connection(fn(socket) {
+        log.push("server: connected " + socket.nsp())
+        socket.on("hello", fn(args, ack) {
+          log.push("server: hello " + describe(args))
+          match ack {
+            Some(reply) => reply([String("hi")])
+            None => ()
+          }
+        })
+        socket.on("upload", fn(args, ack) {
+          log.push("server: upload " + describe_bin(args))
+          match ack {
+            Some(reply) => reply([@packet.Value::Binary(b"\x09\x08")])
+            None => ()
+          }
+        })
+        socket.on_disconnect(fn(reason) {
+          log.push("server: disconnected: " + reason)
+        })
+        socket.emit("welcome", args=[String("from server")])
+        socket.emit_with_ack("question", fn(args) {
+          log.push("server: answer " + describe(args))
+        })
+      })
+    },
+    async fn(port) {
+      @client.with_polling(
+        "http://127.0.0.1:\{port}",
+        setup=fn(client) {
+          client.on("welcome", fn(args, _ack) {
+            log.push("client: welcome " + describe(args))
+          })
+          client.on("question", fn(args, ack) {
+            log.push("client: question " + describe(args))
+            match ack {
+              Some(reply) => reply([String("answer")])
+              None => ()
+            }
+          })
+        },
+        async fn(client) {
+          log.push(
+            "client: transport " +
+            (match client.transport() {
+              @client.Websocket => "websocket"
+              @client.Polling => "polling"
+            }),
+          )
+          @async.sleep(100)
+          client.emit_with_ack("hello", args=[@packet.Value::String("world")], fn(
+            args,
+          ) {
+            log.push("client: ack " + describe(args))
+          })
+          client.emit_with_ack(
+            "upload",
+            args=[@packet.Value::Binary(b"\x01\x02\x03")],
+            fn(args) { log.push("client: upload ack " + describe_bin(args)) },
+          )
+          @async.sleep(500)
+          client.disconnect()
+          @async.sleep(300)
+          log.push(
+            "client: connected after disconnect " +
+            client.is_connected().to_string(),
+          )
+        },
+      )
+    },
+  )
+  check_log(log, [
+    "client: transport polling", "server: connected /", "client: welcome [\"from server\"]",
+    "client: question []", "server: answer [\"answer\"]", "server: hello [\"world\"]",
+    "server: upload [bin:010203]", "client: ack [\"hi\"]", "client: upload ack [bin:0908]",
+    "server: disconnected: client namespace disconnect", "client: connected after disconnect false",
   ])
 }
