@@ -7,15 +7,16 @@ The library provides:
 - **`engineio`** – Engine.IO packet types and the two wire encodings: HTTP long-polling payloads (record-separator delimited, binary as `b` + base64) and WebSocket frames (binary sent as is).
 - **`packet`** – Socket.IO packet encoding and decoding for all seven packet types (`CONNECT`, `DISCONNECT`, `EVENT`, `ACK`, `CONNECT_ERROR`, `BINARY_EVENT`, `BINARY_ACK`), namespaces, acknowledgement ids and binary attachments with placeholders.
 - **`server`** – a minimal server on top of `moonbitlang/async` that speaks both transports, supports upgrading from long-polling to WebSocket, and can be used to serve either raw Engine.IO or Socket.IO.
+- **`client`** – a Socket.IO client on top of `moonbitlang/async` that connects over WebSocket or HTTP long-polling, upgrades from long-polling to WebSocket when the server offers it, joins a namespace with an optional auth payload, sends and receives events including binary data and acknowledgements, and reports disconnections.
 
-Both the encoding and the decoding are usable from client code, so a MoonBit program can talk to existing Socket.IO servers and clients.
+The library can talk to existing Socket.IO servers and clients.
 
 ## Requirements
 
 - MoonBit toolchain with `moonc` >= 1.0.0-rc1 (developed and tested with `moon 0.1.20261126` and `moonc v1.0.0-rc1+3c0520448`)
-- `moonbitlang/async` 0.22.11 (server package only; the protocol packages have no dependencies and build on every backend)
+- `moonbitlang/async` 0.22.11 (server and client packages; the protocol packages have no dependencies and build on every backend)
 
-The server package targets the native backend.
+The server and client packages target the native backend.
 
 ## Build and test
 
@@ -33,6 +34,7 @@ moon build --target native
 | `ppyj663/socketio/engineio` | Engine.IO packet model, polling and WebSocket encoding |
 | `ppyj663/socketio/packet` | Socket.IO packet model, encoder, streaming decoder for binary attachments |
 | `ppyj663/socketio/server` | HTTP long-polling and WebSocket server |
+| `ppyj663/socketio/client` | Socket.IO client over WebSocket and HTTP long-polling |
 
 ### Decoding packets
 
@@ -69,12 +71,41 @@ server.listen("0.0.0.0:3000")
 
 `Server::new(EngineIO)` serves plain Engine.IO on `/engine.io/`; `SocketIO` serves `/socket.io/`. Options such as `ping_interval`, `ping_timeout`, `max_payload` and `connect_timeout` are set with `Options::new`.
 
-## Example
+Inside `on_connection`:
+
+- `Socket::on` receives events. When the client asked for an acknowledgement, the listener gets a callback that sends it.
+- `Socket::emit` sends an event. `Socket::emit_with_ack` sends an event and calls a callback with the acknowledgement from the client, including acknowledgements that carry binary data.
+- `Socket::is_connected` tells whether the socket is still connected to its namespace.
+- `Socket::on_disconnect` registers a listener that receives the reason of the disconnection.
+- `Socket::disconnect` makes the server leave the namespace.
+
+### Running a client
+
+```moonbit
+// setup runs once the namespace is connected and before any event is
+// delivered, so listeners registered there cannot miss early events.
+@client.with_polling("http://localhost:3000", setup=fn(client) {
+  client.on("chat", fn(args, _ack) { ... })
+}, async fn(client) {
+  client.emit("chat", args=[String("hello")])
+  client.emit_with_ack("question", fn(args) { ... })
+})
+```
+
+`with_websocket` connects directly over WebSocket. `with_polling` starts with HTTP long-polling and upgrades to WebSocket unless `upgrade=false` is passed. Both accept `nsp` (default `"/"`) and `auth`, and run the body until it returns or the connection ends. `Client::on`, `Client::emit`, `Client::emit_with_ack`, `Client::on_disconnect`, `Client::disconnect`, `Client::is_connected`, `Client::id` and `Client::transport` are the client counterparts of the server API.
+
+## Examples
 
 `examples/chat` is a chat server that relays every `chat` event to the other clients in the same namespace and answers acknowledgements:
 
 ```sh
 moon run examples/chat --target native
+```
+
+`examples/client` connects to a Socket.IO server over HTTP long-polling, upgrades to WebSocket, sends a `chat` event with an acknowledgement and prints the relayed event:
+
+```sh
+moon run examples/client --target native -- http://localhost:3000
 ```
 
 ## Protocol conformance
