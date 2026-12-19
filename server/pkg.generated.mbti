@@ -87,6 +87,8 @@ pub struct Socket {
   mut next_ack_id : Int64
   disconnect_listeners : Array[(String) -> Unit]
   mut disconnect_reason : String?
+  mut ready : Bool
+  early_packets : Array[@packet.Packet]
 }
 pub fn Socket::auth(Self) -> @packet.Value?
 pub fn Socket::disconnect(Self) -> Unit

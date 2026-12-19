@@ -14,6 +14,9 @@ pub struct Socket {
   mut next_ack_id : Int64
   disconnect_listeners : Array[(String) -> Unit]
   mut disconnect_reason : String?
+  // Events/acks that arrive before the deferred on_connect callback registers listeners.
+  mut ready : Bool
+  early_packets : Array[@packet.Packet]
 }
 
 ///|
@@ -303,6 +306,8 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     next_ack_id: 0L,
     disconnect_listeners: [],
     disconnect_reason: None,
+    ready: self.server.on_connect is None,
+    early_packets: [],
   }
   self.sockets[packet.nsp] = socket
   self.joined_once = true
@@ -319,6 +324,10 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
 
 ///|
 fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
+  if !self.ready && (packet.kind is Event || packet.kind is Ack) {
+    self.early_packets.push(packet)
+    return
+  }
   match packet.kind {
     Disconnect => self.leave("client namespace disconnect")
     Event | Ack => {
@@ -387,6 +396,15 @@ async fn run_deferred_connects() -> Unit {
     for item in ready {
       let (cb, socket) = item
       cb(socket)
+      socket.ready = true
+      let buffered = socket.early_packets.copy()
+      socket.early_packets.clear()
+      for p in buffered {
+        if !socket.is_connected() {
+          break
+        }
+        socket.on_packet(p)
+      }
     }
   }
 }
