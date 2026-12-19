@@ -1,4 +1,26 @@
 ///|
+fn parse_content_length(s : String) -> Int32? {
+  let trimmed = s.trim()
+  if trimmed.length() == 0 {
+    return None
+  }
+  let mut n = 0L
+  for c in trimmed {
+    if c < '0' || c > '9' {
+      return None
+    }
+    if n < 2147483647L {
+      n = n * 10L + (c.to_int() - '0'.to_int()).to_int64()
+    }
+  }
+  if n > 2147483647L {
+    Some(2147483647)
+  } else {
+    Some(n.to_int())
+  }
+}
+
+///|
 fn path_matches(path : String, base : String) -> Bool {
   if path == base {
     return true
@@ -88,9 +110,46 @@ async fn Server::handle_polling(
           respond(conn, 400, "bad request")
           return
         }
+        match request.headers.get("content-length") {
+          Some(cl) =>
+            match parse_content_length(cl) {
+              Some(len) if len > self.options.max_payload => {
+                session.close_with("transport error")
+                respond(conn, 413, "payload too large")
+                self.sweep()
+                return
+              }
+              _ => ()
+            }
+          None => ()
+        }
         session.post_active = true
-        let body = conn.read_all().text() catch { _ => "" }
+        let raw = Some(conn.read_all()) catch { _ => None }
         session.post_active = false
+        let data = match raw {
+          Some(d) => d
+          None => {
+            session.close_with("transport error")
+            respond(conn, 400, "bad request")
+            self.sweep()
+            return
+          }
+        }
+        if data.binary().length() > self.options.max_payload {
+          session.close_with("transport error")
+          respond(conn, 413, "payload too large")
+          self.sweep()
+          return
+        }
+        let body = match (Some(data.text()) catch { _ => None }) {
+          Some(text) => text
+          None => {
+            session.close_with("transport error")
+            respond(conn, 400, "bad request")
+            self.sweep()
+            return
+          }
+        }
         match session.post(self, body) {
           PostOk => respond(conn, 200, "ok", content_type="text/html")
           PostStatus(code) => respond(conn, code, "bad request")

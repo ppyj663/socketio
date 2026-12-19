@@ -236,3 +236,125 @@ async test "disconnect listeners receive the reason once" {
     group.return_immediately(())
   })
 }
+
+///|
+fn extract_sid(handshake : String) -> String {
+  match @packet.Value::parse(handshake[1:].to_owned()) {
+    Some(Object(fields)) =>
+      match fields.get("sid") {
+        Some(String(sid)) => sid
+        _ => ""
+      }
+    _ => ""
+  }
+}
+
+///|
+async fn wait_polling_ready(port : Int32) -> String {
+  for _ in 0..<50 {
+    @async.sleep(50)
+    let res = Some(
+      @http.get("http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling"),
+    ) catch {
+      _ => None
+    }
+    match res {
+      Some((resp, body)) if resp.code == 200 => {
+        let text = body.text()
+        return extract_sid(text)
+      }
+      _ => ()
+    }
+  }
+  ""
+}
+
+///|
+async test "polling POST exceeding max_payload returns 413 and closes session" {
+  let reasons : Array[String] = []
+  let port = free_port()
+  let options = @server.Options::new(max_payload=32)
+  let server = @server.Server::new(SocketIO, options~)
+  server.on_connection(fn(socket) {
+    socket.on_disconnect(fn(reason) { reasons.push(reason) })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let sid = wait_polling_ready(port)
+    assert_true(sid.length() > 0)
+    let url = "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid}"
+    // Connect within max_payload
+    let (r_conn, _) = @http.post(url, "40")
+    inspect(r_conn.code, content="200")
+    let (r_poll, _) = @http.get(url)
+    inspect(r_poll.code, content="200")
+    @async.sleep(50)
+    // Oversized POST (> 32 bytes) must be rejected with 413 and close session
+    let oversized = "42[\"msg\",\"" + "a".repeat(40) + "\"]"
+    let (r_big, _) = @http.post(url, oversized)
+    inspect(r_big.code, content="413")
+    // Subsequent GET must fail with 400 because the session is closed
+    let (r_after, _) = @http.get(url)
+    inspect(r_after.code, content="400")
+    @async.sleep(50)
+    inspect(reasons.join(","), content="transport error")
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "websocket message exceeding max_payload closes session" {
+  let reasons : Array[String] = []
+  let port = free_port()
+  let options = @server.Options::new(max_payload=32)
+  let server = @server.Server::new(SocketIO, options~)
+  server.on_connection(fn(socket) {
+    socket.on_disconnect(fn(reason) { reasons.push(reason) })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    // Oversized text frame
+    let c1 = connect_when_ready(port)
+    @async.sleep(50)
+    c1.ws.send_text("42[\"msg\",\"" + "x".repeat(40) + "\"]")
+    let closed1 = match
+      (@async.with_timeout_opt(1000, async fn() {
+        ignore(c1.ws.recv() catch { _ => return true })
+        false
+      }) catch {
+        _ => Some(true)
+      }) {
+      Some(v) => v
+      None => false
+    }
+    assert_true(closed1)
+    c1.ws.close()
+    // Oversized binary frame
+    let c2 = connect_when_ready(port)
+    @async.sleep(50)
+    c2.ws.send_binary(Bytes::make(40, b'\x01'))
+    let closed2 = match
+      (@async.with_timeout_opt(1000, async fn() {
+        ignore(c2.ws.recv() catch { _ => return true })
+        false
+      }) catch {
+        _ => Some(true)
+      }) {
+      Some(v) => v
+      None => false
+    }
+    assert_true(closed2)
+    c2.ws.close()
+    @async.sleep(100)
+    inspect(reasons.join("; "), content="transport error; transport error")
+    group.return_immediately(())
+  })
+}

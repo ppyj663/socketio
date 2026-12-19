@@ -26,12 +26,27 @@ async fn WsLink::write_loop(self : WsLink) -> Unit {
 }
 
 ///|
-async fn read_frame(conn : @websocket.Conn) -> @engineio.Frame? {
-  let msg = conn.recv() catch { _ => return None }
+priv enum FrameRead {
+  Frame(@engineio.Frame)
+  TooLarge
+  Closed
+}
+
+///|
+async fn read_frame(conn : @websocket.Conn, max_payload : Int32) -> FrameRead {
+  let msg = conn.recv() catch { _ => return Closed }
   let data = msg.read_all()
+  let raw = data.binary()
+  if raw.length() > max_payload {
+    return TooLarge
+  }
   match msg.kind {
-    Binary => Some(@engineio.BinaryFrame(data.binary()))
-    Text => Some(@engineio.TextFrame(data.text())) catch { _ => None }
+    Binary => Frame(@engineio.BinaryFrame(raw))
+    Text =>
+      match (Some(data.text()) catch { _ => None }) {
+        Some(text) => Frame(@engineio.TextFrame(text))
+        None => Closed
+      }
   }
 }
 
@@ -72,9 +87,13 @@ async fn Server::serve_websocket(
       if session.closed {
         break
       }
-      match read_frame(ws) {
-        None => break
-        Some(frame) => {
+      match read_frame(ws, self.options.max_payload) {
+        Closed => break
+        TooLarge => {
+          session.close_with("transport error")
+          break
+        }
+        Frame(frame) => {
           let decoded = Some(@engineio.decode_websocket_frame(frame)) catch {
             _ => None
           }
@@ -148,9 +167,15 @@ async fn Server::websocket_upgrade(
       if session.closed {
         break
       }
-      match read_frame(ws) {
-        None => break
-        Some(frame) => {
+      match read_frame(ws, self.options.max_payload) {
+        Closed => break
+        TooLarge => {
+          if completed {
+            session.close_with("transport error")
+          }
+          break
+        }
+        Frame(frame) => {
           let decoded = Some(@engineio.decode_websocket_frame(frame)) catch {
             _ => None
           }
