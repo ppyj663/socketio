@@ -49,6 +49,11 @@ pub struct Client {
   mut upgrading : Bool
   writer_stopped : @async.Queue[Bool]
   writer_done : @async.Queue[Bool]
+  // Heartbeat monitoring (Engine.IO v4: pingInterval + pingTimeout).
+  mut ping_interval : Int64
+  mut ping_timeout : Int64
+  mut ping_deadline : Int64
+  mut heartbeat_active : Bool
   // Events received before the application could register listeners.
   early_events : Array[@packet.Packet]
   mut buffering : Bool
@@ -82,6 +87,10 @@ fn Client::new(
     upgrading: false,
     writer_stopped: @async.Queue(kind=Unbounded),
     writer_done: @async.Queue(kind=Unbounded),
+    ping_interval: 25000L,
+    ping_timeout: 20000L,
+    ping_deadline: 0L,
+    heartbeat_active: false,
     early_events: [],
     buffering: true,
   }
@@ -165,7 +174,7 @@ pub fn Client::on(
 
 ///|
 /// Registers a listener called once when the connection ends, with the
-/// reason: `io client disconnect`, `io server disconnect`,
+/// reason: `io client disconnect`, `io server disconnect`, `ping timeout`,
 /// `transport close`, `transport error` or `parse error`.
 pub fn Client::on_disconnect(
   self : Client,
@@ -262,6 +271,7 @@ fn Client::on_engine_packet(self : Client, packet : @engineio.Packet) -> Bool {
   }
   match packet.kind {
     Ping => {
+      self.reset_ping_deadline()
       self.send_engine(@engineio.Packet::new(Pong, data=packet.data))
       true
     }
@@ -438,15 +448,65 @@ fn endpoint(base : String, transport : String, sid : String?) -> String {
 }
 
 ///|
+priv struct HandshakeInfo {
+  sid : String
+  upgrades : Array[String]
+  ping_interval : Int64
+  ping_timeout : Int64
+}
+
+///|
 /// Reads the Engine.IO handshake fields the client needs.
-fn handshake_sid(payload : String) -> String raise ConnectError {
+fn parse_handshake(payload : String) -> HandshakeInfo raise ConnectError {
   match @packet.Value::parse(payload) {
-    Some(Object(fields)) =>
-      match fields.get("sid") {
+    Some(Object(fields)) => {
+      let sid = match fields.get("sid") {
         Some(String(sid)) => sid
         _ => raise ConnectError("handshake without session id")
       }
+      let upgrades : Array[String] = []
+      match fields.get("upgrades") {
+        Some(Array(items)) =>
+          for item in items {
+            match item {
+              String(s) => upgrades.push(s)
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+      let ping_interval = match fields.get("pingInterval") {
+        Some(Number(n, ..)) if n > 0.0 => n.to_int64()
+        _ => 25000L
+      }
+      let ping_timeout = match fields.get("pingTimeout") {
+        Some(Number(n, ..)) if n > 0.0 => n.to_int64()
+        _ => 20000L
+      }
+      { sid, upgrades, ping_interval, ping_timeout, }
+    }
     _ => raise ConnectError("invalid handshake")
+  }
+}
+
+///|
+fn Client::reset_ping_deadline(self : Client) -> Unit {
+  self.ping_deadline = @async.now() + self.ping_interval + self.ping_timeout
+  self.heartbeat_active = true
+}
+
+///|
+/// Closes the connection if no server ping arrives within pingInterval + pingTimeout.
+async fn Client::heartbeat_loop(self : Client) -> Unit {
+  while !self.closed {
+    @async.sleep(20)
+    if self.closed {
+      break
+    }
+    if self.heartbeat_active && @async.now() >= self.ping_deadline {
+      self.finish("ping timeout")
+      break
+    }
   }
 }
 
@@ -472,6 +532,7 @@ pub async fn with_websocket(
   @async.with_task_group(async fn(group) {
     group.spawn_bg(async fn() { client.write_loop_ws(ws) })
     group.spawn_bg(async fn() { client.read_loop_ws(ws) })
+    group.spawn_bg(async fn() { client.heartbeat_loop() })
     match client.ready.get() {
       true => ()
       false =>
@@ -506,16 +567,19 @@ pub async fn with_websocket(
 async fn Client::read_loop_ws(self : Client, ws : @websocket.Conn) -> Unit {
   // The first packet must be the Engine.IO handshake.
   let first = read_ws_packet(ws)
-  let sid = match first {
+  let info = match first {
     Some({ kind: Open, data: Text(payload), }) =>
-      Some(handshake_sid(payload)) catch {
+      Some(parse_handshake(payload)) catch {
         _ => None
       }
     _ => None
   }
-  match sid {
-    Some(sid) => {
-      self.engine_sid = sid
+  match info {
+    Some(h) => {
+      self.engine_sid = h.sid
+      self.ping_interval = h.ping_interval
+      self.ping_timeout = h.ping_timeout
+      self.reset_ping_deadline()
       self.send_connect()
     }
     None => {
@@ -566,26 +630,6 @@ async fn Client::write_loop_ws(self : Client, ws : @websocket.Conn) -> Unit {
 }
 
 ///|
-fn handshake_upgrades(payload : String) -> Array[String] {
-  let upgrades : Array[String] = []
-  match @packet.Value::parse(payload) {
-    Some(Object(fields)) =>
-      match fields.get("upgrades") {
-        Some(Array(items)) =>
-          for item in items {
-            match item {
-              String(s) => upgrades.push(s)
-              _ => ()
-            }
-          }
-        _ => ()
-      }
-    _ => ()
-  }
-  upgrades
-}
-
-///|
 /// HTTP long-polling endpoint.
 fn polling_endpoint(base : String, sid : String?) -> String {
   let mut root = base
@@ -617,9 +661,8 @@ fn decode_polling(body : String) -> Array[@engineio.Packet]? {
 }
 
 ///|
-/// Performs the polling handshake and returns the session id and whether the
-/// server offers an upgrade to WebSocket.
-async fn polling_handshake(url : String) -> (String, Bool) raise ConnectError {
+/// Performs the polling handshake and returns the parsed handshake info.
+async fn polling_handshake(url : String) -> HandshakeInfo raise ConnectError {
   let (response, body) = @http.get(polling_endpoint(url, None)) catch {
     _ => raise ConnectError("cannot reach server")
   }
@@ -637,10 +680,7 @@ async fn polling_handshake(url : String) -> (String, Bool) raise ConnectError {
     raise ConnectError("invalid handshake")
   }
   match packets[0].data {
-    Text(payload) => {
-      let sid = handshake_sid(payload)
-      (sid, handshake_upgrades(payload).contains("websocket"))
-    }
+    Text(payload) => parse_handshake(payload)
     _ => raise ConnectError("invalid handshake")
   }
 }
@@ -759,14 +799,19 @@ pub async fn with_polling(
   setup~ : (Client) -> Unit = fn(_client) { () },
   upgrade~ : Bool = true,
 ) -> Unit {
-  let (sid, can_upgrade) = polling_handshake(url)
+  let info = polling_handshake(url)
+  let can_upgrade = info.upgrades.contains("websocket")
   let client = Client::new(nsp, auth, Polling)
   let mut upgraded_ws : @websocket.Conn? = None
-  client.engine_sid = sid
+  client.engine_sid = info.sid
+  client.ping_interval = info.ping_interval
+  client.ping_timeout = info.ping_timeout
+  client.reset_ping_deadline()
   client.send_connect()
   @async.with_task_group(async fn(group) {
     group.spawn_bg(async fn() { client.polling_writer(url) })
     group.spawn_bg(async fn() { client.polling_reader(url) })
+    group.spawn_bg(async fn() { client.heartbeat_loop() })
     let ok = match client.ready.get() {
       true => true
       false => false

@@ -316,3 +316,126 @@ async test "polling client upgrades to websocket unless disabled" {
     "no upgrade after: polling", "no upgrade: polling", "server: ping-me []", "server: ping-me [bin:0102]",
   ])
 }
+
+///|
+async test "websocket client disconnects with ping timeout when server stops pinging" {
+  let port = free_port()
+  let reasons : Array[String] = []
+  let http_server = @http.Server(@socket.Addr::parse("127.0.0.1:\{port}"))
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      let (conn, _) = http_server.accept()
+      defer conn.close()
+      let req = conn.read_request()
+      let ws = @websocket.Conn::from_http_server(req, conn)
+      defer ws.close()
+      ws.send_text(
+        "0{\"sid\":\"silent-ws\",\"upgrades\":[],\"pingInterval\":80,\"pingTimeout\":80,\"maxPayload\":1000000}",
+      )
+      ignore(ws.recv()) // 40 CONNECT
+      ws.send_text("40{\"sid\":\"sock-ws\"}")
+      // Stay silent without sending Engine.IO ping
+      @async.sleep(2000)
+    })
+    @async.sleep(100)
+    @client.with_websocket(
+      "http://127.0.0.1:\{port}",
+      setup=fn(client) {
+        client.on_disconnect(fn(reason) { reasons.push(reason) })
+      },
+      async fn(client) {
+        for _ in 0..<40 {
+          if !client.is_connected() {
+            break
+          }
+          @async.sleep(25)
+        }
+        assert_false(client.is_connected())
+      },
+    )
+    group.return_immediately(())
+  })
+  inspect(reasons.join(","), content="ping timeout")
+}
+
+///|
+async test "polling client disconnects with ping timeout when server stops pinging" {
+  let port = free_port()
+  let reasons : Array[String] = []
+  let http_server = @http.Server(@socket.Addr::parse("127.0.0.1:\{port}"))
+  let mut sent_connect = false
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      for ;; {
+        let (conn, _) = http_server.accept()
+        group.spawn_bg(async fn() {
+          defer conn.close()
+          for ;; {
+            let req = conn.read_request() catch { _ => break }
+            if req.meth is Get && !req.path.contains("sid=") {
+              conn
+              ..send_response(200, "OK")
+              ..write_string(
+                "0{\"sid\":\"silent-poll\",\"upgrades\":[],\"pingInterval\":80,\"pingTimeout\":80,\"maxPayload\":1000000}",
+              )
+              .end_response()
+            } else if req.meth is Post {
+              ignore(conn.read_all())
+              conn..send_response(200, "OK")..write_string("ok").end_response()
+            } else if !sent_connect {
+              sent_connect = true
+              conn
+              ..send_response(200, "OK")
+              ..write_string("40{\"sid\":\"sock-poll\"}")
+              .end_response()
+            } else {
+              // Hold long-poll open without sending ping
+              @async.sleep(2000)
+              break
+            }
+          }
+        })
+      }
+    })
+    @async.sleep(100)
+    @client.with_polling(
+      "http://127.0.0.1:\{port}",
+      upgrade=false,
+      setup=fn(client) {
+        client.on_disconnect(fn(reason) { reasons.push(reason) })
+      },
+      async fn(client) {
+        for _ in 0..<40 {
+          if !client.is_connected() {
+            break
+          }
+          @async.sleep(25)
+        }
+        assert_false(client.is_connected())
+      },
+    )
+    group.return_immediately(())
+  })
+  inspect(reasons.join(","), content="ping timeout")
+}
+
+///|
+async test "client stays connected while receiving server pings" {
+  let port = free_port()
+  let options = @server.Options::new(ping_interval=80, ping_timeout=80)
+  let server = @server.Server::new(SocketIO, options~)
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    @async.sleep(200)
+    @client.with_websocket("http://127.0.0.1:\{port}", async fn(client) {
+      // Wait well past pingInterval + pingTimeout (160ms)
+      @async.sleep(400)
+      assert_true(client.is_connected())
+    })
+    group.return_immediately(())
+  })
+}
