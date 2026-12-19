@@ -5,11 +5,14 @@
 /// then run this client with
 /// `moon run examples/client --target native -- http://localhost:3000`.
 /// It sends a `chat` event, asks the server for an acknowledgement and
-/// prints events relayed by the server until it has received one.
+/// waits for both the acknowledgement and the echoed `chat` event before
+/// disconnecting.
 async fn main {
   let args = @env.args()
   let url = if args.length() > 1 { args[1] } else { "http://localhost:3000" }
+  let message = "hello from MoonBit"
   let received : Array[String] = []
+  let mut acked = false
   @sio.with_polling(
     url,
     setup=fn(client) {
@@ -25,14 +28,13 @@ async fn main {
       })
     },
     async fn(client) {
-      client.emit_with_ack("chat", args=[String("hello from MoonBit")], fn(
-        args,
-      ) {
+      client.emit_with_ack("chat", args=[String(message)], fn(args) {
         println("acknowledgement: " + @packet.Value::Array(args).stringify())
+        acked = true
       })
-      // wait for the relayed event, but not forever
+      // wait for both the acknowledgement and the echoed event, but not forever
       for _ in 0..<50 {
-        if received.length() > 0 {
+        if acked && received.iter().any(fn(text) { text.contains(message) }) {
           break
         }
         @async.sleep(100)

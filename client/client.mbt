@@ -48,6 +48,7 @@ pub struct Client {
   probe_reply : @async.Queue[Bool]
   mut upgrading : Bool
   writer_stopped : @async.Queue[Bool]
+  writer_done : @async.Queue[Bool]
   // Events received before the application could register listeners.
   early_events : Array[@packet.Packet]
   mut buffering : Bool
@@ -80,6 +81,7 @@ fn Client::new(
     probe_reply: @async.Queue(kind=Unbounded),
     upgrading: false,
     writer_stopped: @async.Queue(kind=Unbounded),
+    writer_done: @async.Queue(kind=Unbounded),
     early_events: [],
     buffering: true,
   }
@@ -483,8 +485,14 @@ pub async fn with_websocket(
       body(client)
     }
     client.disconnect()
-    // give the writer a moment to flush the disconnect packets
-    @async.sleep(50)
+    // wait for the writer to flush the queued disconnect packets
+    ignore(
+      @async.with_timeout_opt(500, async fn() {
+        ignore(client.writer_done.get())
+      }) catch {
+        _ => None
+      },
+    )
     group.return_immediately(())
   })
   ws.close()
@@ -554,6 +562,7 @@ async fn Client::write_loop_ws(self : Client, ws : @websocket.Conn) -> Unit {
   ws.send_close() catch {
     _ => ()
   }
+  ignore(self.writer_done.try_put(true) catch { _ => false })
 }
 
 ///|
@@ -653,7 +662,7 @@ async fn Client::polling_writer(self : Client, url : String) -> Unit {
         self.push(item)
       }
       ignore(self.writer_stopped.try_put(true) catch { _ => false })
-      break
+      return
     }
     let pending : Array[String] = []
     let mut ended = false
@@ -674,6 +683,7 @@ async fn Client::polling_writer(self : Client, url : String) -> Unit {
     }
   }
   ignore(self.writer_stopped.try_put(true) catch { _ => false })
+  ignore(self.writer_done.try_put(true) catch { _ => false })
 }
 
 ///|
@@ -782,7 +792,13 @@ pub async fn with_polling(
       Some(client.connect_error.unwrap_or("connection closed during handshake"))
     }
     client.disconnect()
-    @async.sleep(100)
+    ignore(
+      @async.with_timeout_opt(500, async fn() {
+        ignore(client.writer_done.get())
+      }) catch {
+        _ => None
+      },
+    )
     group.return_immediately(())
     match failure {
       Some(message) => raise ConnectError(message)
