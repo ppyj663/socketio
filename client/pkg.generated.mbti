@@ -39,6 +39,11 @@ pub struct Client {
   probe_reply : @aqueue.Queue[Bool]
   mut upgrading : Bool
   writer_stopped : @aqueue.Queue[Bool]
+  writer_done : @aqueue.Queue[Bool]
+  mut ping_interval : Int64
+  mut ping_timeout : Int64
+  mut ping_deadline : Int64
+  mut heartbeat_active : Bool
   early_events : Array[@packet.Packet]
   mut buffering : Bool
 }
