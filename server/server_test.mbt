@@ -669,3 +669,108 @@ async test "engine.io upgrade probe, noop, duplicate upgrade and unknown sid" {
     group.return_immediately(())
   })
 }
+
+///|
+async test "rooms, broadcasting, server emit, and Socket::off" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  let seen : Array[@server.Socket] = []
+  server.on_connection(fn(socket) {
+    seen.push(socket)
+    socket.on("join", fn(args, _ack) {
+      match args.get(0) {
+        Some(String(room)) => socket.join(room)
+        _ => ()
+      }
+    })
+    socket.on("shout", fn(args, _ack) { socket.broadcast("heard", args~) })
+    socket.on("room-msg", fn(args, _ack) {
+      match (args.get(0), args.get(1)) {
+        (Some(String(room)), Some(val)) =>
+          socket.broadcast_to(room, "room-heard", args=[val])
+        _ => ()
+      }
+    })
+    socket.on("once-only", fn(_args, _ack) {
+      socket.emit("once-ack")
+      socket.off("once-only")
+    })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let c1 = connect_when_ready(port)
+    let c2 = TestClient::connect(port)
+    let c3 = TestClient::connect(port)
+    @async.sleep(50)
+    // Every socket starts in its own sid room
+    assert_true(seen[0].in_room(seen[0].id()))
+    // c1 and c2 join "alpha"; c3 does not
+    c1.ws.send_text("42[\"join\",\"alpha\"]")
+    c2.ws.send_text("42[\"join\",\"alpha\"]")
+    @async.sleep(50)
+    assert_true(seen[0].in_room("alpha"))
+    assert_true(seen[1].in_room("alpha"))
+    assert_false(seen[2].in_room("alpha"))
+    // c1 broadcasts to "alpha": c2 gets it, c1 and c3 do not
+    c1.ws.send_text("42[\"room-msg\",\"alpha\",\"secret\"]")
+    inspect(c2.recv_text(), content="42[\"room-heard\",\"secret\"]")
+    // Server::emit_to "alpha" reaches both c1 and c2
+    server.emit_to("alpha", "notice", args=[String("room-only")])
+    inspect(c1.recv_text(), content="42[\"notice\",\"room-only\"]")
+    inspect(c2.recv_text(), content="42[\"notice\",\"room-only\"]")
+    // c1 leaves "alpha" and c3 broadcasts to namespace
+    seen[0].leave_room("alpha")
+    assert_false(seen[0].in_room("alpha"))
+    c3.ws.send_text("42[\"shout\",\"all\"]")
+    inspect(c1.recv_text(), content="42[\"heard\",\"all\"]")
+    inspect(c2.recv_text(), content="42[\"heard\",\"all\"]")
+    // Socket::off removes listener after first call
+    c1.ws.send_text("42[\"once-only\"]")
+    inspect(c1.recv_text(), content="42[\"once-ack\"]")
+    c1.ws.send_text("42[\"once-only\"]")
+    server.emit("sentinel", args=[String("done")])
+    inspect(c1.recv_text(), content="42[\"sentinel\",\"done\"]")
+    c1.ws.close()
+    c2.ws.close()
+    c3.ws.close()
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "Server::on_auth rejects unauthorized connections with CONNECT_ERROR" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.add_namespace("/admin")
+  server.on_auth(fn(nsp, auth) {
+    if nsp == "/admin" {
+      match auth {
+        Some(Object(fields)) if fields.get("token") == Some(String("ok")) =>
+          None
+        _ => Some("Not authorized")
+      }
+    } else {
+      None
+    }
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let c = connect_raw_ws(port)
+    // Missing/wrong auth rejected with CONNECT_ERROR without closing session
+    c.ws.send_text("40/admin,{\"token\":\"bad\"}")
+    inspect(c.recv_text(), content="44/admin,{\"message\":\"Not authorized\"}")
+    // Valid auth on same Engine.IO session succeeds
+    c.ws.send_text("40/admin,{\"token\":\"ok\"}")
+    assert_true(c.recv_text().has_prefix("40/admin,{"))
+    c.ws.close()
+    group.return_immediately(())
+  })
+}

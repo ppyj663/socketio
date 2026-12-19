@@ -40,7 +40,9 @@ pub struct Server {
   path : String
   sessions : Map[String, Session]
   namespaces : Array[String]
+  sockets : Array[Socket]
   mut on_connect : ((Socket) -> Unit)?
+  mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
 }
 
@@ -64,7 +66,9 @@ pub fn Server::new(
     path: p,
     sessions: Map([]),
     namespaces: ["/"],
+    sockets: [],
     on_connect: None,
+    on_auth: None,
     on_engine_message: None,
   }
 }
@@ -147,6 +151,51 @@ pub fn Server::on_connection(
   callback : (Socket) -> Unit,
 ) -> Unit {
   self.on_connect = Some(callback)
+}
+
+///|
+/// Registers an authentication validator invoked on every namespace `CONNECT`.
+///
+/// The validator receives `(nsp, auth_payload)`. Return `None` to allow the
+/// connection or `Some(message)` to reject it with a `CONNECT_ERROR` packet.
+pub fn Server::on_auth(
+  self : Server,
+  validator : (String, @packet.Value?) -> String?,
+) -> Unit {
+  self.on_auth = Some(validator)
+}
+
+///|
+/// Emits an event to every connected socket in `nsp` (default `"/"`).
+pub fn Server::emit(
+  self : Server,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+  nsp~ : String = "/",
+) -> Unit {
+  let peers = self.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() && peer.nsp == nsp {
+      peer.emit(event, args~)
+    }
+  }
+}
+
+///|
+/// Emits an event to every connected socket in `room` within `nsp`.
+pub fn Server::emit_to(
+  self : Server,
+  room : String,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+  nsp~ : String = "/",
+) -> Unit {
+  let peers = self.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() && peer.nsp == nsp && peer.in_room(room) {
+      peer.emit(event, args~)
+    }
+  }
 }
 
 ///|

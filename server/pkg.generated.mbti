@@ -42,12 +42,17 @@ pub struct Server {
   path : String
   sessions : Map[String, Session]
   namespaces : Array[String]
+  sockets : Array[Socket]
   mut on_connect : ((Socket) -> Unit)?
+  mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
 }
 pub fn Server::add_namespace(Self, String) -> Unit
+pub fn Server::emit(Self, String, args? : Array[@packet.Value], nsp? : String) -> Unit
+pub fn Server::emit_to(Self, String, String, args? : Array[@packet.Value], nsp? : String) -> Unit
 pub async fn Server::listen(Self, String) -> Unit
 pub fn Server::new(Mode, options? : Options, path? : String?) -> Self
+pub fn Server::on_auth(Self, (String, @packet.Value?) -> String?) -> Unit
 pub fn Server::on_connection(Self, (Socket) -> Unit) -> Unit
 pub fn Server::on_message(Self, (Session, @engineio.Payload) -> Unit) -> Unit
 
@@ -87,18 +92,26 @@ pub struct Socket {
   mut next_ack_id : Int64
   disconnect_listeners : Array[(String) -> Unit]
   mut disconnect_reason : String?
+  rooms : Array[String]
   mut ready : Bool
   early_packets : Array[@packet.Packet]
 }
 pub fn Socket::auth(Self) -> @packet.Value?
+pub fn Socket::broadcast(Self, String, args? : Array[@packet.Value]) -> Unit
+pub fn Socket::broadcast_to(Self, String, String, args? : Array[@packet.Value]) -> Unit
 pub fn Socket::disconnect(Self) -> Unit
 pub fn Socket::emit(Self, String, args? : Array[@packet.Value], id? : Int64?) -> Unit
 pub fn Socket::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[@packet.Value]) -> Unit) -> Unit
 pub fn Socket::id(Self) -> String
+pub fn Socket::in_room(Self, String) -> Bool
 pub fn Socket::is_connected(Self) -> Bool
+pub fn Socket::join(Self, String) -> Unit
+pub fn Socket::leave_room(Self, String) -> Unit
 pub fn Socket::nsp(Self) -> String
+pub fn Socket::off(Self, String) -> Unit
 pub fn Socket::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Socket::on_disconnect(Self, (String) -> Unit) -> Unit
+pub fn Socket::rooms(Self) -> Array[String]
 
 #derive(Eq, @debug.Debug)
 type TransportKind

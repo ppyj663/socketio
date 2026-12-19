@@ -14,6 +14,7 @@ pub struct Socket {
   mut next_ack_id : Int64
   disconnect_listeners : Array[(String) -> Unit]
   mut disconnect_reason : String?
+  rooms : Array[String]
   // Events/acks that arrive before the deferred on_connect callback registers listeners.
   mut ready : Bool
   early_packets : Array[@packet.Packet]
@@ -141,6 +142,80 @@ pub fn Socket::on(
 }
 
 ///|
+/// Removes all listeners registered for `event`.
+pub fn Socket::off(self : Socket, event : String) -> Unit {
+  let kept = self.listeners.filter(fn(entry) { entry.0 != event })
+  self.listeners.clear()
+  self.listeners.append(kept)
+}
+
+///|
+/// Adds this socket to `room`.
+pub fn Socket::join(self : Socket, room : String) -> Unit {
+  if !self.is_connected() {
+    return
+  }
+  if !self.rooms.contains(room) {
+    self.rooms.push(room)
+  }
+}
+
+///|
+/// Removes this socket from `room`.
+pub fn Socket::leave_room(self : Socket, room : String) -> Unit {
+  let kept = self.rooms.filter(fn(r) { r != room })
+  self.rooms.clear()
+  self.rooms.append(kept)
+}
+
+///|
+/// Whether this socket is currently a member of `room`.
+pub fn Socket::in_room(self : Socket, room : String) -> Bool {
+  self.rooms.contains(room)
+}
+
+///|
+/// Returns the list of rooms this socket currently belongs to.
+pub fn Socket::rooms(self : Socket) -> Array[String] {
+  self.rooms.copy()
+}
+
+///|
+/// Emits an event to every other connected socket in the same namespace.
+pub fn Socket::broadcast(
+  self : Socket,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+) -> Unit {
+  let peers = self.client.server.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() && peer.nsp == self.nsp && peer.sid != self.sid {
+      peer.emit(event, args~)
+    }
+  }
+}
+
+///|
+/// Emits an event to every other connected socket in `room` within the same
+/// namespace.
+pub fn Socket::broadcast_to(
+  self : Socket,
+  room : String,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+) -> Unit {
+  let peers = self.client.server.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() &&
+      peer.nsp == self.nsp &&
+      peer.sid != self.sid &&
+      peer.in_room(room) {
+      peer.emit(event, args~)
+    }
+  }
+}
+
+///|
 /// Registers a listener that is called once when this socket is disconnected,
 /// with the reason of the disconnection:
 ///
@@ -183,6 +258,10 @@ fn Socket::leave(self : Socket, reason : String) -> Unit {
 fn Socket::finish(self : Socket, reason : String) -> Unit {
   self.connected = false
   self.pending_acks.clear()
+  self.rooms.clear()
+  let kept = self.client.server.sockets.filter(fn(s) { s.sid != self.sid })
+  self.client.server.sockets.clear()
+  self.client.server.sockets.append(kept)
   if self.disconnect_reason is Some(_) {
     return
   }
@@ -295,8 +374,28 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     )
     return
   }
+  match self.server.on_auth {
+    Some(validator) =>
+      match validator(packet.nsp, packet.data) {
+        Some(message) => {
+          self.send_packet(
+            @packet.Packet::new(
+              ConnectError,
+              nsp=packet.nsp,
+              data=Some(
+                Object(Map([("message", @packet.Value::String(message))])),
+              ),
+            ),
+          )
+          return
+        }
+        None => ()
+      }
+    None => ()
+  }
+  let sid = generate_sid()
   let socket = Socket::{
-    sid: generate_sid(),
+    sid,
     nsp: packet.nsp,
     auth: packet.data,
     client: self,
@@ -306,10 +405,12 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     next_ack_id: 0L,
     disconnect_listeners: [],
     disconnect_reason: None,
+    rooms: [sid],
     ready: self.server.on_connect is None,
     early_packets: [],
   }
   self.sockets[packet.nsp] = socket
+  self.server.sockets.push(socket)
   self.joined_once = true
   let fields : Map[String, @packet.Value] = Map([])
   fields["sid"] = String(socket.sid)
