@@ -73,8 +73,10 @@ server.listen("0.0.0.0:3000")
 
 Inside `on_connection`:
 
-- `Socket::on` receives events. When the client asked for an acknowledgement, the listener gets a callback that sends it.
+- `Socket::on` / `Socket::off` register and remove event listeners. When the client asked for an acknowledgement, the listener gets a callback that sends it.
 - `Socket::emit` sends an event. `Socket::emit_with_ack` sends an event and calls a callback with the acknowledgement from the client, including acknowledgements that carry binary data.
+- `Socket::join`, `Socket::leave_room`, `Socket::in_room`, `Socket::rooms`, `Socket::broadcast`, and `Socket::broadcast_to` manage rooms and broadcast to other sockets in the namespace or a room. `Server::emit` and `Server::emit_to` broadcast to all sockets in a namespace or room.
+- `Server::on_auth` validates incoming namespace `CONNECT` auth payloads and rejects unauthorized clients with `CONNECT_ERROR`.
 - `Socket::is_connected` tells whether the socket is still connected to its namespace.
 - `Socket::on_disconnect` registers a listener that receives the reason of the disconnection.
 - `Socket::disconnect` makes the server leave the namespace.
@@ -92,7 +94,7 @@ Inside `on_connection`:
 })
 ```
 
-`with_websocket` connects directly over WebSocket. `with_polling` starts with HTTP long-polling and upgrades to WebSocket unless `upgrade=false` is passed. Both accept `nsp` (default `"/"`) and `auth`, and run the body until it returns or the connection ends. `Client::on`, `Client::emit`, `Client::emit_with_ack`, `Client::on_disconnect`, `Client::disconnect`, `Client::is_connected`, `Client::id` and `Client::transport` are the client counterparts of the server API.
+`with_websocket` connects directly over WebSocket. `with_polling` starts with HTTP long-polling and upgrades to WebSocket unless `upgrade=false` is passed. Both accept `nsp` (default `"/"`), `auth`, `query`, and `connect_timeout` (default `20000` ms), monitor server heartbeat pings (`pingInterval + pingTimeout`), and run the body until it returns or the connection ends. `Client::on`, `Client::off`, `Client::emit`, `Client::emit_with_ack`, `Client::on_disconnect`, `Client::disconnect`, `Client::is_connected`, `Client::id` and `Client::transport` are the client counterparts of the server API.
 
 ## Examples
 

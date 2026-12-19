@@ -12,20 +12,10 @@
 /// ```
 async fn main {
   let server = @server.Server::new(SocketIO)
-  let clients : Array[@server.Socket] = []
   server.on_connection(fn(socket) {
-    clients.push(socket)
     println("client \{socket.id()} joined \{socket.nsp()}")
     socket.on("chat", fn(args, ack) {
-      // Forget clients that have disconnected since the last message.
-      let live = clients.filter(fn(peer) { peer.is_connected() })
-      clients.clear()
-      clients.append(live)
-      for peer in clients {
-        if peer.nsp() == socket.nsp() {
-          peer.emit("chat", args~)
-        }
-      }
+      server.emit("chat", args~, nsp=socket.nsp())
       match ack {
         Some(reply) => reply([String("delivered")])
         None => ()
