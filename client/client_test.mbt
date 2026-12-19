@@ -535,3 +535,66 @@ async test "client supports auth rejection, off(), query params, and connect_tim
   })
   inspect(timeout_err, content="connect timeout")
 }
+
+///|
+async test "client once, on_any, and emit_with_ack_timeout" {
+  let log : Array[String] = []
+  with_server(
+    fn(server) {
+      server.on_connection(fn(socket) {
+        socket.on("fast", fn(args, ack) {
+          match ack {
+            Some(reply) => reply(args)
+            None => ()
+          }
+        })
+        socket.on("slow", fn(_args, _ack) {
+          // Intentionally do not ack
+        })
+        socket.on("burst", fn(_args, _ack) {
+          socket.emit("note", args=[String("a")])
+          socket.emit("note", args=[String("b")])
+          socket.emit("done")
+        })
+      })
+    },
+    async fn(port) {
+      @client.with_websocket(
+        "http://127.0.0.1:\{port}",
+        setup=fn(client) {
+          client.once("note", fn(args, _ack) {
+            log.push("once:" + describe(args))
+          })
+          client.on_any(fn(name, args, _ack) {
+            log.push("any:" + name + ":" + describe(args))
+            if name == "done" {
+              client.off_any()
+            }
+          })
+        },
+        async fn(client) {
+          // 1. Ack arrives before timeout
+          let ok = client.emit_with_ack_timeout(
+            "fast",
+            args=[String("pong")],
+            timeout_ms=500,
+          )
+          match ok {
+            Some(args) => log.push("fast:" + describe(args))
+            None => log.push("fast:none")
+          }
+          // 2. Ack times out and returns None
+          let missed = client.emit_with_ack_timeout("slow", timeout_ms=100)
+          log.push("slow_none:" + (missed is None).to_string())
+          // 3. once and on_any dispatch
+          client.emit("burst")
+          @async.sleep(150)
+        },
+      )
+    },
+  )
+  inspect(
+    log.join(" | "),
+    content="fast:[\"pong\"] | slow_none:true | any:note:[\"a\"] | once:[\"a\"] | any:note:[\"b\"] | any:done:[]",
+  )
+}

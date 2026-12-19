@@ -25,6 +25,7 @@ pub struct Client {
   out : @aqueue.Queue[Out]
   decoder : @packet.Decoder
   listeners : Array[(String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit)]
+  any_listeners : Array[(String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit]
   disconnect_listeners : Array[(String) -> Unit]
   pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
   mut next_ack_id : Int64
@@ -50,12 +51,16 @@ pub struct Client {
 pub fn Client::disconnect(Self) -> Unit
 pub fn Client::emit(Self, String, args? : Array[@packet.Value]) -> Unit
 pub fn Client::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[@packet.Value]) -> Unit) -> Unit
+pub async fn Client::emit_with_ack_timeout(Self, String, args? : Array[@packet.Value], timeout_ms? : Int32) -> Array[@packet.Value]?
 pub fn Client::id(Self) -> String
 pub fn Client::is_connected(Self) -> Bool
 pub fn Client::nsp(Self) -> String
 pub fn Client::off(Self, String) -> Unit
+pub fn Client::off_any(Self) -> Unit
 pub fn Client::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
+pub fn Client::on_any(Self, (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Client::on_disconnect(Self, (String) -> Unit) -> Unit
+pub fn Client::once(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Client::transport(Self) -> Transport
 
 type Out

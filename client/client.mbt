@@ -33,6 +33,9 @@ pub struct Client {
   listeners : Array[
     (String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit),
   ]
+  any_listeners : Array[
+    (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit,
+  ]
   disconnect_listeners : Array[(String) -> Unit]
   pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
   mut next_ack_id : Int64
@@ -72,6 +75,7 @@ fn Client::new(
     out: @async.Queue(kind=Unbounded),
     decoder: @packet.Decoder::new(),
     listeners: [],
+    any_listeners: [],
     disconnect_listeners: [],
     pending_acks: Map([]),
     next_ack_id: 0L,
@@ -181,6 +185,44 @@ pub fn Client::off(self : Client, event : String) -> Unit {
 }
 
 ///|
+/// Registers a one-time listener for `event` that fires at most once.
+pub fn Client::once(
+  self : Client,
+  event : String,
+  listener : (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit,
+) -> Unit {
+  let mut fired = false
+  self.listeners.push(
+    (
+      event,
+      fn(args, ack) {
+        if fired {
+          return
+        }
+        fired = true
+        listener(args, ack)
+      },
+    ),
+  )
+}
+
+///|
+/// Registers a catch-all listener invoked for every incoming event with
+/// `(event_name, args, ack)`.
+pub fn Client::on_any(
+  self : Client,
+  listener : (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit,
+) -> Unit {
+  self.any_listeners.push(listener)
+}
+
+///|
+/// Removes all catch-all listeners registered with `Client::on_any`.
+pub fn Client::off_any(self : Client) -> Unit {
+  self.any_listeners.clear()
+}
+
+///|
 /// Registers a listener called once when the connection ends, with the
 /// reason: `io client disconnect`, `io server disconnect`, `ping timeout`,
 /// `transport close`, `transport error` or `parse error`.
@@ -237,6 +279,50 @@ pub fn Client::emit_with_ack(
       id=Some(id),
     ),
   )
+}
+
+///|
+/// Sends an event and awaits the server's acknowledgement up to `timeout_ms`
+/// milliseconds. Returns `Some(args)` if the acknowledgement arrives in time,
+/// or `None` if it times out or the connection closes first.
+pub async fn Client::emit_with_ack_timeout(
+  self : Client,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+  timeout_ms~ : Int32 = 5000,
+) -> Array[@packet.Value]? {
+  if !self.is_connected() {
+    return None
+  }
+  let id = self.next_ack_id
+  self.next_ack_id = id + 1L
+  let result : @async.Queue[Array[@packet.Value]?] = @async.Queue(
+    kind=Unbounded,
+  )
+  self.pending_acks[id] = fn(reply) {
+    ignore(result.try_put(Some(reply)) catch { _ => false })
+  }
+  self.on_disconnect(fn(_reason) {
+    ignore(result.try_put(None) catch { _ => false })
+  })
+  let data : Array[@packet.Value] = [String(event)]
+  data.append(args)
+  self.send_packet(
+    @packet.Packet::new(
+      Event,
+      nsp=self.nsp,
+      data=Some(Array(data)),
+      id=Some(id),
+    ),
+  )
+  let got = @async.with_timeout_opt(timeout_ms, async fn() { result.get() }) catch {
+    _ => None
+  }
+  self.pending_acks.remove(id)
+  match got {
+    Some(Some(reply)) => Some(reply)
+    _ => None
+  }
 }
 
 ///|
@@ -414,9 +500,14 @@ fn Client::dispatch_event(self : Client, packet : @packet.Packet) -> Unit {
       })
     None => None
   }
-  for (n, listener) in self.listeners {
-    if n == name {
-      listener(rest, ack)
+  let any_snapshot = self.any_listeners.copy()
+  for listener in any_snapshot {
+    listener(name, rest, ack)
+  }
+  let snapshot = self.listeners.copy()
+  for entry in snapshot {
+    if entry.0 == name {
+      (entry.1)(rest, ack)
     }
   }
 }
