@@ -312,7 +312,7 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     @packet.Packet::new(Connect, nsp=packet.nsp, data=Some(Object(fields))),
   )
   match self.server.on_connect {
-    Some(cb) => deferred_connect.push((cb, socket))
+    Some(cb) => deferred_connect.push((@async.now(), cb, socket))
     None => ()
   }
 }
@@ -365,14 +365,27 @@ fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
 ///|
 /// Connection callbacks are invoked on a later scheduler turn, after the
 /// CONNECT response has been written, like the reference implementation does.
-let deferred_connect : Array[((Socket) -> Unit, Socket)] = []
+let deferred_connect : Array[(Int64, (Socket) -> Unit, Socket)] = []
 
 ///|
 async fn run_deferred_connects() -> Unit {
   for ;; {
-    @async.sleep(1)
-    while deferred_connect.length() > 0 {
-      let (cb, socket) = deferred_connect.remove(0)
+    @async.sleep(2)
+    let now = @async.now()
+    let remaining : Array[(Int64, (Socket) -> Unit, Socket)] = []
+    let ready : Array[((Socket) -> Unit, Socket)] = []
+    for item in deferred_connect {
+      let (queued_at, cb, socket) = item
+      if now - queued_at >= 5L {
+        ready.push((cb, socket))
+      } else {
+        remaining.push(item)
+      }
+    }
+    deferred_connect.clear()
+    deferred_connect.append(remaining)
+    for item in ready {
+      let (cb, socket) = item
       cb(socket)
     }
   }

@@ -358,3 +358,34 @@ async test "websocket message exceeding max_payload closes session" {
     group.return_immediately(())
   })
 }
+
+///|
+async test "long-polling session closes reliably on ping timeout" {
+  let port = free_port()
+  let options = @server.Options::new(ping_interval=150, ping_timeout=100)
+  let server = @server.Server::new(SocketIO, options~)
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let sid0 = wait_polling_ready(port)
+    assert_true(sid0.length() > 0)
+    // Run 5 consecutive timeout checks at exact ping_interval + ping_timeout
+    for _ in 0..<5 {
+      let (resp, body) = @http.get(
+        "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling",
+      )
+      inspect(resp.code, content="200")
+      let sid = extract_sid(body.text())
+      assert_true(sid.length() > 0)
+      @async.sleep(250)
+      let (poll_resp, _) = @http.get(
+        "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid}",
+      )
+      inspect(poll_resp.code, content="400")
+    }
+    group.return_immediately(())
+  })
+}

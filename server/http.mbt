@@ -92,6 +92,11 @@ async fn Server::handle_polling(
           return
         }
       }
+      if !session.tick(self, @async.now()) {
+        self.sweep()
+        respond(conn, 400, "session id unknown")
+        return
+      }
       if request.meth is Get {
         match session.poll(self) {
           PollPackets(packets) =>

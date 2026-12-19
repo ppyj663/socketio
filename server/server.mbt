@@ -172,7 +172,8 @@ async fn Server::timer_loop(self : Server) -> Unit {
 ///|
 /// Serves Engine.IO / Socket.IO on `addr` (for example `127.0.0.1:3000`).
 pub async fn Server::listen(self : Server, addr : String) -> Unit {
-  let http_server = @http.Server(@socket.Addr::parse(addr))
+  let http_server = @http.Server(@socket.Addr::parse(addr), reuse_addr=true)
+  defer http_server.close()
   @async.with_task_group(async fn(group) {
     group.spawn_bg(async fn() { self.timer_loop() })
     group.spawn_bg(async fn() { run_deferred_connects() })

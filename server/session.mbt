@@ -305,15 +305,15 @@ fn Session::tick(self : Session, server : Server, now : Int64) -> Bool {
   if self.closed {
     return false
   }
-  if self.awaiting_pong {
-    if now >= self.pong_deadline {
-      self.close_with("ping timeout")
-      return false
-    }
-  } else if now >= self.next_ping_at {
+  if !self.awaiting_pong && now >= self.next_ping_at {
     self.send(@engineio.Packet::new(Ping))
     self.awaiting_pong = true
-    self.pong_deadline = now + server.options.ping_timeout.to_int64()
+    self.pong_deadline = self.next_ping_at +
+      server.options.ping_timeout.to_int64()
+  }
+  if self.awaiting_pong && now >= self.pong_deadline {
+    self.close_with("ping timeout")
+    return false
   }
   true
 }
