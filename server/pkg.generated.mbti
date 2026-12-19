@@ -27,8 +27,9 @@ pub(all) struct Options {
   max_payload : Int32
   connect_timeout : Int32
   upgrade_timeout : Int32
+  cors_origin : String?
 }
-pub fn Options::new(ping_interval? : Int32, ping_timeout? : Int32, max_payload? : Int32, connect_timeout? : Int32, upgrade_timeout? : Int32) -> Self
+pub fn Options::new(ping_interval? : Int32, ping_timeout? : Int32, max_payload? : Int32, connect_timeout? : Int32, upgrade_timeout? : Int32, cors_origin? : String?) -> Self
 
 #derive(@debug.Debug)
 type PollReply
@@ -48,13 +49,16 @@ pub struct Server {
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
 }
 pub fn Server::add_namespace(Self, String) -> Unit
+pub fn Server::disconnect_sockets(Self, nsp? : String) -> Unit
 pub fn Server::emit(Self, String, args? : Array[@packet.Value], nsp? : String) -> Unit
 pub fn Server::emit_to(Self, String, String, args? : Array[@packet.Value], nsp? : String) -> Unit
+pub fn Server::fetch_sockets(Self, nsp? : String) -> Array[Socket]
 pub async fn Server::listen(Self, String) -> Unit
 pub fn Server::new(Mode, options? : Options, path? : String?) -> Self
 pub fn Server::on_auth(Self, (String, @packet.Value?) -> String?) -> Unit
 pub fn Server::on_connection(Self, (Socket) -> Unit) -> Unit
 pub fn Server::on_message(Self, (Session, @engineio.Payload) -> Unit) -> Unit
+pub fn Server::sockets_in(Self, String, nsp? : String) -> Array[Socket]
 
 pub struct Session {
   sid : String
@@ -88,6 +92,7 @@ pub struct Socket {
   client : Client
   mut connected : Bool
   listeners : Array[(String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit)]
+  any_listeners : Array[(String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit]
   pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
   mut next_ack_id : Int64
   disconnect_listeners : Array[(String) -> Unit]
@@ -102,6 +107,7 @@ pub fn Socket::broadcast_to(Self, String, String, args? : Array[@packet.Value]) 
 pub fn Socket::disconnect(Self) -> Unit
 pub fn Socket::emit(Self, String, args? : Array[@packet.Value], id? : Int64?) -> Unit
 pub fn Socket::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[@packet.Value]) -> Unit) -> Unit
+pub async fn Socket::emit_with_ack_timeout(Self, String, args? : Array[@packet.Value], timeout_ms? : Int32) -> Array[@packet.Value]?
 pub fn Socket::id(Self) -> String
 pub fn Socket::in_room(Self, String) -> Bool
 pub fn Socket::is_connected(Self) -> Bool
@@ -109,8 +115,11 @@ pub fn Socket::join(Self, String) -> Unit
 pub fn Socket::leave_room(Self, String) -> Unit
 pub fn Socket::nsp(Self) -> String
 pub fn Socket::off(Self, String) -> Unit
+pub fn Socket::off_any(Self) -> Unit
 pub fn Socket::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
+pub fn Socket::on_any(Self, (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Socket::on_disconnect(Self, (String) -> Unit) -> Unit
+pub fn Socket::once(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Socket::rooms(Self) -> Array[String]
 
 #derive(Eq, @debug.Debug)

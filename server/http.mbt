@@ -42,7 +42,11 @@ async fn Server::handle_request(
 ) -> Unit {
   let (path, query) = split_target(request.path)
   if !path_matches(path, self.path) {
-    respond(conn, 404, "not found")
+    self.respond(conn, 404, "not found")
+    return
+  }
+  if request.meth is Options && self.options.cors_origin is Some(_) {
+    self.respond(conn, 204, "")
     return
   }
   let is_upgrade = match request.headers.get("upgrade") {
@@ -56,13 +60,13 @@ async fn Server::handle_request(
     return
   }
   if !eio_ok {
-    respond(conn, 400, "unsupported protocol version")
+    self.respond(conn, 400, "unsupported protocol version")
     return
   }
   match transport {
     Some("polling") => self.handle_polling(request, conn, query)
-    Some("websocket") => respond(conn, 400, "bad request")
-    _ => respond(conn, 400, "unknown transport")
+    Some("websocket") => self.respond(conn, 400, "bad request")
+    _ => self.respond(conn, 400, "unknown transport")
   }
 }
 
@@ -80,39 +84,39 @@ async fn Server::handle_polling(
         let session = self.new_session(Polling)
         self.attach_layer(session)
         let body = "0" + self.handshake_json(session.sid, Polling)
-        respond(conn, 200, body)
+        self.respond(conn, 200, body)
       } else {
-        respond(conn, 400, "bad handshake method")
+        self.respond(conn, 400, "bad handshake method")
       }
     Some(sid) => {
       let session = match self.sessions.get(sid) {
         Some(s) => s
         None => {
-          respond(conn, 400, "session id unknown")
+          self.respond(conn, 400, "session id unknown")
           return
         }
       }
       if !session.tick(self, @async.now()) {
         self.sweep()
-        respond(conn, 400, "session id unknown")
+        self.respond(conn, 400, "session id unknown")
         return
       }
       if request.meth is Get {
         match session.poll(self) {
           PollPackets(packets) =>
-            respond(conn, 200, @engineio.encode_polling_payload(packets))
-          PollStatus(code) => respond(conn, code, "bad request")
+            self.respond(conn, 200, @engineio.encode_polling_payload(packets))
+          PollStatus(code) => self.respond(conn, code, "bad request")
         }
       } else if request.meth is Post {
         let ct = request.headers.get("content-type")
         if ct is Some("application/octet-stream") {
           session.close_with("transport error")
-          respond(conn, 400, "bad request")
+          self.respond(conn, 400, "bad request")
           return
         }
         if session.post_active {
           session.close_with("transport error")
-          respond(conn, 400, "bad request")
+          self.respond(conn, 400, "bad request")
           return
         }
         match request.headers.get("content-length") {
@@ -120,7 +124,7 @@ async fn Server::handle_polling(
             match parse_content_length(cl) {
               Some(len) if len > self.options.max_payload => {
                 session.close_with("transport error")
-                respond(conn, 413, "payload too large")
+                self.respond(conn, 413, "payload too large")
                 self.sweep()
                 return
               }
@@ -135,14 +139,14 @@ async fn Server::handle_polling(
           Some(d) => d
           None => {
             session.close_with("transport error")
-            respond(conn, 400, "bad request")
+            self.respond(conn, 400, "bad request")
             self.sweep()
             return
           }
         }
         if data.binary().length() > self.options.max_payload {
           session.close_with("transport error")
-          respond(conn, 413, "payload too large")
+          self.respond(conn, 413, "payload too large")
           self.sweep()
           return
         }
@@ -150,17 +154,17 @@ async fn Server::handle_polling(
           Some(text) => text
           None => {
             session.close_with("transport error")
-            respond(conn, 400, "bad request")
+            self.respond(conn, 400, "bad request")
             self.sweep()
             return
           }
         }
         match session.post(self, body) {
-          PostOk => respond(conn, 200, "ok", content_type="text/html")
-          PostStatus(code) => respond(conn, code, "bad request")
+          PostOk => self.respond(conn, 200, "ok", content_type="text/html")
+          PostStatus(code) => self.respond(conn, code, "bad request")
         }
       } else {
-        respond(conn, 400, "bad request")
+        self.respond(conn, 400, "bad request")
       }
       self.sweep()
     }

@@ -6,6 +6,7 @@ pub(all) struct Options {
   max_payload : Int32
   connect_timeout : Int32
   upgrade_timeout : Int32
+  cors_origin : String?
 }
 
 ///|
@@ -15,6 +16,7 @@ pub fn Options::new(
   max_payload~ : Int32 = 1000000,
   connect_timeout~ : Int32 = 45000,
   upgrade_timeout~ : Int32 = 10000,
+  cors_origin~ : String? = None,
 ) -> Options {
   {
     ping_interval,
@@ -22,6 +24,7 @@ pub fn Options::new(
     max_payload,
     connect_timeout,
     upgrade_timeout,
+    cors_origin,
   }
 }
 
@@ -113,7 +116,8 @@ fn Server::sweep(self : Server) -> Unit {
 }
 
 ///|
-async fn respond(
+async fn Server::respond(
+  self : Server,
   conn : @http.ServerConnection,
   status : Int32,
   body : String,
@@ -121,19 +125,29 @@ async fn respond(
 ) -> Unit {
   let reason = match status {
     200 => "OK"
+    204 => "No Content"
     400 => "Bad Request"
     404 => "Not Found"
     413 => "Payload Too Large"
     _ => "Error"
   }
-  conn
-  ..send_response(
-    status,
-    reason,
-    extra_headers=Map([("Content-Type", content_type)]),
-  )
-  ..write_string(body)
-  .end_response()
+  let headers : @http.Headers = Map([("Content-Type", content_type)])
+  match self.options.cors_origin {
+    Some(origin) => {
+      headers["Access-Control-Allow-Origin"] = origin
+      headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+      headers["Access-Control-Allow-Headers"] = "Content-Type"
+      if origin != "*" {
+        headers["Access-Control-Allow-Credentials"] = "true"
+      }
+    }
+    None => ()
+  }
+  conn.send_response(status, reason, extra_headers=headers)
+  if body.length() > 0 {
+    conn.write_string(body)
+  }
+  conn.end_response()
 }
 
 ///|
@@ -195,6 +209,36 @@ pub fn Server::emit_to(
     if peer.is_connected() && peer.nsp == nsp && peer.in_room(room) {
       peer.emit(event, args~)
     }
+  }
+}
+
+///|
+/// Returns all currently connected sockets in `nsp` (default `"/"`).
+pub fn Server::fetch_sockets(
+  self : Server,
+  nsp~ : String = "/",
+) -> Array[Socket] {
+  self.sockets.filter(fn(s) { s.is_connected() && s.nsp == nsp })
+}
+
+///|
+/// Returns all currently connected sockets in `room` within `nsp`.
+pub fn Server::sockets_in(
+  self : Server,
+  room : String,
+  nsp~ : String = "/",
+) -> Array[Socket] {
+  self.sockets.filter(fn(s) {
+    s.is_connected() && s.nsp == nsp && s.in_room(room)
+  })
+}
+
+///|
+/// Disconnects all currently connected sockets in `nsp` (default `"/"`).
+pub fn Server::disconnect_sockets(self : Server, nsp~ : String = "/") -> Unit {
+  let targets = self.fetch_sockets(nsp~)
+  for s in targets {
+    s.disconnect()
   }
 }
 

@@ -774,3 +774,127 @@ async test "Server::on_auth rejects unauthorized connections with CONNECT_ERROR"
     group.return_immediately(())
   })
 }
+
+///|
+async test "Socket::once, on_any, Server::fetch_sockets, sockets_in, disconnect_sockets" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  let log : Array[String] = []
+  server.on_connection(fn(socket) {
+    socket.join("lobby")
+    socket.once("greet", fn(args, _ack) { log.push("once:" + describe(args)) })
+    socket.on_any(fn(name, args, _ack) {
+      log.push("any:" + name + ":" + describe(args))
+      if name == "stop-any" {
+        socket.off_any()
+      }
+    })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let c1 = connect_when_ready(port)
+    let c2 = TestClient::connect(port)
+    @async.sleep(60)
+    inspect(server.fetch_sockets().length(), content="2")
+    inspect(server.sockets_in("lobby").length(), content="2")
+    c1.ws.send_text("42[\"greet\",\"first\"]")
+    c1.ws.send_text("42[\"greet\",\"second\"]")
+    c1.ws.send_text("42[\"stop-any\"]")
+    c1.ws.send_text("42[\"ignored\"]")
+    @async.sleep(100)
+    inspect(
+      log.join(" | "),
+      content="any:greet:[\"first\"] | once:[\"first\"] | any:greet:[\"second\"] | any:stop-any:[]",
+    )
+    server.disconnect_sockets()
+    @async.sleep(50)
+    inspect(server.fetch_sockets().length(), content="0")
+    c1.ws.close()
+    c2.ws.close()
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "CORS headers and OPTIONS preflight when cors_origin is set" {
+  let port = free_port()
+  let options = @server.Options::new(cors_origin=Some("https://app.example"))
+  let server = @server.Server::new(SocketIO, options~)
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let sid = wait_polling_ready(port)
+    assert_true(sid.length() > 0)
+    let (get_resp, _) = @http.get(
+      "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling",
+    )
+    inspect(get_resp.code, content="200")
+    inspect(
+      get_resp.headers.get("access-control-allow-origin").unwrap_or(""),
+      content="https://app.example",
+    )
+    inspect(
+      get_resp.headers.get("access-control-allow-credentials").unwrap_or(""),
+      content="true",
+    )
+    let client = @http.Client("http://127.0.0.1:\{port}")
+    defer client.close()
+    client.request(Options, "/socket.io/?EIO=4&transport=polling")
+    let opt_resp = client.end_request()
+    inspect(opt_resp.code, content="204")
+    inspect(
+      opt_resp.headers.get("access-control-allow-origin").unwrap_or(""),
+      content="https://app.example",
+    )
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "Socket::emit_with_ack_timeout returns Some on reply and None on timeout" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  let sockets : Array[@server.Socket] = []
+  server.on_connection(fn(socket) { sockets.push(socket) })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let c = connect_when_ready(port)
+    @async.sleep(50)
+    let sock = sockets[0]
+    let mut got_ok = ""
+    let mut got_timeout = false
+    @async.with_task_group(async fn(g2) {
+      g2.spawn_bg(async fn() {
+        let req = c.recv_text()
+        if req.has_prefix("420[\"ask\"") {
+          c.ws.send_text("430[\"answered\"]")
+        }
+        // Ignore second request so it times out
+        ignore(c.recv_text())
+      })
+      match sock.emit_with_ack_timeout("ask", timeout_ms=500) {
+        Some(args) => got_ok = describe(args)
+        None => ()
+      }
+      match sock.emit_with_ack_timeout("no-reply", timeout_ms=100) {
+        None => got_timeout = true
+        Some(_) => ()
+      }
+    })
+    inspect(got_ok, content="[\"answered\"]")
+    assert_true(got_timeout)
+    c.ws.close()
+    group.return_immediately(())
+  })
+}

@@ -9,6 +9,9 @@ pub struct Socket {
   listeners : Array[
     (String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit),
   ]
+  any_listeners : Array[
+    (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit,
+  ]
   // Acknowledgements expected for events sent by the server, by ack id.
   pending_acks : Map[Int64, (Array[@packet.Value]) -> Unit]
   mut next_ack_id : Int64
@@ -111,6 +114,50 @@ pub fn Socket::emit_with_ack(
 }
 
 ///|
+/// Sends an event to this client and awaits its acknowledgement up to
+/// `timeout_ms` milliseconds. Returns `Some(args)` if the acknowledgement
+/// arrives in time, or `None` if it times out or the socket disconnects.
+pub async fn Socket::emit_with_ack_timeout(
+  self : Socket,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+  timeout_ms~ : Int32 = 5000,
+) -> Array[@packet.Value]? {
+  if !self.is_connected() {
+    return None
+  }
+  let id = self.next_ack_id
+  self.next_ack_id = id + 1L
+  let result : @async.Queue[Array[@packet.Value]?] = @async.Queue(
+    kind=Unbounded,
+  )
+  self.pending_acks[id] = fn(reply) {
+    ignore(result.try_put(Some(reply)) catch { _ => false })
+  }
+  self.on_disconnect(fn(_reason) {
+    ignore(result.try_put(None) catch { _ => false })
+  })
+  let data : Array[@packet.Value] = [String(event)]
+  data.append(args)
+  self.send_packet(
+    @packet.Packet::new(
+      Event,
+      nsp=self.nsp,
+      data=Some(Array(data)),
+      id=Some(id),
+    ),
+  )
+  let got = @async.with_timeout_opt(timeout_ms, async fn() { result.get() }) catch {
+    _ => None
+  }
+  self.pending_acks.remove(id)
+  match got {
+    Some(Some(reply)) => Some(reply)
+    _ => None
+  }
+}
+
+///|
 /// Delivers an acknowledgement received from the client to the callback
 /// registered for its id, if any.
 fn Socket::on_ack(self : Socket, packet : @packet.Packet) -> Unit {
@@ -139,6 +186,44 @@ pub fn Socket::on(
   listener : (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit,
 ) -> Unit {
   self.listeners.push((event, listener))
+}
+
+///|
+/// Registers a one-time listener for `event` that fires at most once.
+pub fn Socket::once(
+  self : Socket,
+  event : String,
+  listener : (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit,
+) -> Unit {
+  let mut fired = false
+  self.listeners.push(
+    (
+      event,
+      fn(args, ack) {
+        if fired {
+          return
+        }
+        fired = true
+        listener(args, ack)
+      },
+    ),
+  )
+}
+
+///|
+/// Registers a catch-all listener invoked for every incoming event with
+/// `(event_name, args, ack)`.
+pub fn Socket::on_any(
+  self : Socket,
+  listener : (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit,
+) -> Unit {
+  self.any_listeners.push(listener)
+}
+
+///|
+/// Removes all catch-all listeners registered with `Socket::on_any`.
+pub fn Socket::off_any(self : Socket) -> Unit {
+  self.any_listeners.clear()
 }
 
 ///|
@@ -401,6 +486,7 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     client: self,
     connected: true,
     listeners: [],
+    any_listeners: [],
     pending_acks: Map([]),
     next_ack_id: 0L,
     disconnect_listeners: [],
@@ -459,9 +545,14 @@ fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
             })
           None => None
         }
-        for (n, listener) in self.listeners {
-          if n == name {
-            listener(rest, ack)
+        let any_snapshot = self.any_listeners.copy()
+        for listener in any_snapshot {
+          listener(name, rest, ack)
+        }
+        let snapshot = self.listeners.copy()
+        for entry in snapshot {
+          if entry.0 == name {
+            (entry.1)(rest, ack)
           }
         }
       } else {
