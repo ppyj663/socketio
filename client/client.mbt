@@ -599,7 +599,7 @@ async fn Client::read_loop_ws(self : Client, ws : @websocket.Conn) -> Unit {
 ///|
 async fn read_ws_packet(ws : @websocket.Conn) -> @engineio.Packet? {
   let msg = ws.recv() catch { _ => return None }
-  let data = msg.read_all()
+  let data = msg.read_all() catch { _ => return None }
   let frame = match msg.kind {
     Binary => @engineio.BinaryFrame(data.binary())
     Text =>

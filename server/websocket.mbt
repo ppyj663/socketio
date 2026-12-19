@@ -35,7 +35,7 @@ priv enum FrameRead {
 ///|
 async fn read_frame(conn : @websocket.Conn, max_payload : Int32) -> FrameRead {
   let msg = conn.recv() catch { _ => return Closed }
-  let data = msg.read_all()
+  let data = msg.read_all() catch { _ => return Closed }
   let raw = data.binary()
   if raw.length() > max_payload {
     return TooLarge
