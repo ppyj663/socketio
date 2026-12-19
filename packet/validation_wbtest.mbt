@@ -166,3 +166,61 @@ test "namespaces are read up to the comma and acknowledgement ids follow" {
   assert_true(is_rejected("212"))
   assert_false(is_rejected("012"))
 }
+
+///|
+test "alternative valid encodings: explicit slash, no-comma nsp, ack id 0" {
+  // explicit main namespace "/" with or without trailing comma
+  let explicit_connect = decode_string("0/")
+  assert_true(explicit_connect.kind is Connect)
+  inspect(explicit_connect.nsp, content="/")
+  let explicit_connect_comma = decode_string("0/,")
+  inspect(explicit_connect_comma.nsp, content="/")
+  let explicit_disconnect = decode_string("1/")
+  assert_true(explicit_disconnect.kind is Disconnect)
+  inspect(explicit_disconnect.nsp, content="/")
+  // custom namespace without trailing comma
+  let custom_disc = decode_string("1/admin")
+  assert_true(custom_disc.kind is Disconnect)
+  inspect(custom_disc.nsp, content="/admin")
+  // acknowledgement id 0 on event, ack, binary event, binary ack
+  let ev0 = decode_string("20[\"hi\"]")
+  debug_inspect(ev0.id, content="Some(0)")
+  inspect(encode_header(ev0), content="20[\"hi\"]")
+  let ack0 = decode_string("30[\"ok\"]")
+  debug_inspect(ack0.id, content="Some(0)")
+  inspect(encode_header(ack0), content="30[\"ok\"]")
+  let nsp_ev0 = decode_string("2/admin,0[\"hi\"]")
+  inspect(nsp_ev0.nsp, content="/admin")
+  debug_inspect(nsp_ev0.id, content="Some(0)")
+  let bin_ev0 = decode_string("51-0[\"hi\",{\"_placeholder\":true,\"num\":0}]")
+  debug_inspect(bin_ev0.id, content="Some(0)")
+  debug_inspect(bin_ev0.attachments, content="Some(1)")
+  let bin_ack0 = decode_string("61-/admin,0[{\"_placeholder\":true,\"num\":0}]")
+  inspect(bin_ack0.nsp, content="/admin")
+  debug_inspect(bin_ack0.id, content="Some(0)")
+}
+
+///|
+test "strict parser boundaries: fractional attachments, spaces before ack id, bad placeholders" {
+  // fractional attachment count and spaces between type and ack id are rejected
+  for
+    bad in [
+      "51.0-[\"a\",{\"_placeholder\":true,\"num\":0}]", "61.0-[{\"_placeholder\":true,\"num\":0}]",
+      "2 1[\"a\"]", "3 0[]", "2/admin, 1[\"a\"]", "2-1[\"a\"]",
+    ] {
+    if !is_rejected(bad) {
+      fail("should reject \{bad}")
+    }
+  }
+  // negative and fractional placeholder num are rejected during reconstruction
+  for
+    header in [
+      "51-[\"a\",{\"_placeholder\":true,\"num\":-1}]", "51-[\"a\",{\"_placeholder\":true,\"num\":0.5}]",
+      "51-[\"a\",{\"_placeholder\":true,\"num\":\"0\"}]",
+    ] {
+    let dec = Decoder::new()
+    assert_true(dec.add_text(header) is None)
+    let res = Ok(dec.add_binary(b"\x01")) catch { e => Err(e) }
+    assert_true(res is Err(_))
+  }
+}

@@ -389,3 +389,283 @@ async test "long-polling session closes reliably on ping timeout" {
     group.return_immediately(())
   })
 }
+
+///|
+async fn connect_raw_ws(port : Int32) -> TestClient {
+  let mut res : TestClient? = None
+  for _ in 0..<50 {
+    @async.sleep(50)
+    let ws = Some(
+      @websocket.Conn::connect(
+        "ws://127.0.0.1:\{port}/socket.io/?EIO=4&transport=websocket",
+      ),
+    ) catch {
+      _ => None
+    }
+    match ws {
+      Some(ws) => {
+        let c = TestClient::{ ws, }
+        let open = c.recv_text()
+        assert_true(open.has_prefix("0{"))
+        res = Some(c)
+        break
+      }
+      None => ()
+    }
+  }
+  res.unwrap()
+}
+
+///|
+async fn expect_ws_closed(ws : @websocket.Conn) -> Unit {
+  let closed = match
+    (@async.with_timeout_opt(1000, async fn() {
+      for ;; {
+        let _ = ws.recv() catch { _ => return true }
+      }
+      false
+    }) catch {
+      _ => Some(true)
+    }) {
+    Some(v) => v
+    None => false
+  }
+  assert_true(closed)
+}
+
+///|
+async test "handshake violations close connection" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    // 1. Event before CONNECT
+    let c1 = connect_raw_ws(port)
+    c1.ws.send_text("42[\"early\"]")
+    expect_ws_closed(c1.ws)
+    c1.ws.close()
+    // 2. Client sends CONNECT_ERROR before CONNECT
+    let c2 = connect_raw_ws(port)
+    c2.ws.send_text("44{\"message\":\"client error\"}")
+    expect_ws_closed(c2.ws)
+    c2.ws.close()
+    // 3. Client sends CONNECT_ERROR after CONNECT
+    let c3 = TestClient::connect(port)
+    c3.ws.send_text("44{\"message\":\"client error\"}")
+    expect_ws_closed(c3.ws)
+    c3.ws.close()
+    // 4. Duplicate CONNECT on same namespace
+    let c4 = TestClient::connect(port)
+    c4.ws.send_text("40")
+    expect_ws_closed(c4.ws)
+    c4.ws.close()
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "namespace rules: unknown nsp, multi-nsp isolation, unjoined event" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.add_namespace("/custom")
+  server.on_connection(fn(socket) {
+    socket.on("echo", fn(args, _ack) { socket.emit("echo-back", args~) })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    // 1. Unknown namespace returns CONNECT_ERROR without closing; main "/" still works
+    let c1 = connect_raw_ws(port)
+    c1.ws.send_text("40/random")
+    inspect(
+      c1.recv_text(),
+      content="44/random,{\"message\":\"Invalid namespace\"}",
+    )
+    c1.ws.send_text("40")
+    assert_true(c1.recv_text().has_prefix("40{"))
+    @async.sleep(30)
+    c1.ws.send_text("42[\"echo\",\"still-alive\"]")
+    inspect(c1.recv_text(), content="42[\"echo-back\",\"still-alive\"]")
+    // 2. Join /custom too, then disconnect /custom; "/" continues working
+    c1.ws.send_text("40/custom")
+    assert_true(c1.recv_text().has_prefix("40/custom,{"))
+    @async.sleep(30)
+    c1.ws.send_text("41/custom")
+    c1.ws.send_text("42[\"echo\",\"after-custom-leave\"]")
+    inspect(c1.recv_text(), content="42[\"echo-back\",\"after-custom-leave\"]")
+    c1.ws.close()
+    // 3. Sending event to unjoined namespace closes connection
+    let c2 = TestClient::connect(port)
+    c2.ws.send_text("42/custom,[\"echo\",\"unjoined\"]")
+    expect_ws_closed(c2.ws)
+    c2.ws.close()
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "binary attachment and placeholder violations close connection" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    // 1. Text frame received while awaiting binary attachment
+    let c1 = connect_when_ready(port)
+    c1.ws.send_text("451-[\"up\",{\"_placeholder\":true,\"num\":0}]")
+    c1.ws.send_text("42[\"unexpected-text\"]")
+    expect_ws_closed(c1.ws)
+    c1.ws.close()
+    // 2. Unexpected binary frame when not reconstructing
+    let c2 = TestClient::connect(port)
+    c2.ws.send_binary(b"\x01\x02")
+    expect_ws_closed(c2.ws)
+    c2.ws.close()
+    // 3. Missing attachment (2 declared, only 1 sent before text)
+    let c3 = TestClient::connect(port)
+    c3.ws.send_text(
+      "452-[\"up\",{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]",
+    )
+    c3.ws.send_binary(b"\x01")
+    c3.ws.send_text("42[\"premature\"]")
+    expect_ws_closed(c3.ws)
+    c3.ws.close()
+    // 4. Placeholder num out of range
+    let c4 = TestClient::connect(port)
+    c4.ws.send_text("451-[\"up\",{\"_placeholder\":true,\"num\":2}]")
+    c4.ws.send_binary(b"\x01")
+    expect_ws_closed(c4.ws)
+    c4.ws.close()
+    // 5. Attachment count exceeding default limit (10)
+    let c5 = TestClient::connect(port)
+    c5.ws.send_text("4511-[\"up\",{\"_placeholder\":true,\"num\":0}]")
+    expect_ws_closed(c5.ws)
+    c5.ws.close()
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "engine.io negative rules: client ping, overlapping GET, unsupported EIO" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let sid0 = wait_polling_ready(port)
+    assert_true(sid0.length() > 0)
+    // 1. Unsupported EIO=3 rejected over HTTP (400) and WebSocket (closed)
+    let (eio3_resp, _) = @http.get(
+      "http://127.0.0.1:\{port}/socket.io/?EIO=3&transport=polling",
+    )
+    inspect(eio3_resp.code, content="400")
+    let eio3_ws = @websocket.Conn::connect(
+      "ws://127.0.0.1:\{port}/socket.io/?EIO=3&transport=websocket",
+    )
+    expect_ws_closed(eio3_ws)
+    eio3_ws.close()
+    // 2. Client-sent Engine.IO ping (2) over WebSocket closes connection
+    let c_ping = connect_raw_ws(port)
+    c_ping.ws.send_text("2")
+    expect_ws_closed(c_ping.ws)
+    c_ping.ws.close()
+    // 3. Client-sent Engine.IO ping (2) over polling POST closes session
+    let (p_ping_post, _) = @http.post(
+      "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid0}",
+      "2",
+    )
+    inspect(p_ping_post.code, content="200")
+    let (p_after_ping, _) = @http.get(
+      "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid0}",
+    )
+    inspect(p_after_ping.code, content="400")
+    // 4. Overlapping concurrent polling GETs close session and return 400 to second
+    let (h_resp, h_body) = @http.get(
+      "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling",
+    )
+    inspect(h_resp.code, content="200")
+    let sid1 = extract_sid(h_body.text())
+    let poll_url = "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid1}"
+    let mut first_body = ""
+    let mut second_code = 0
+    @async.with_task_group(async fn(g2) {
+      g2.spawn_bg(async fn() {
+        let (r1, b1) = @http.get(poll_url)
+        if r1.code == 200 {
+          first_body = b1.text()
+        }
+      })
+      @async.sleep(50)
+      let (r2, _) = @http.get(poll_url)
+      second_code = r2.code
+      @async.sleep(100)
+    })
+    inspect(second_code, content="400")
+    inspect(first_body, content="1")
+    group.return_immediately(())
+  })
+}
+
+///|
+async test "engine.io upgrade probe, noop, duplicate upgrade and unknown sid" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.on_connection(fn(socket) {
+    socket.on("echo", fn(args, _ack) { socket.emit("echo-back", args~) })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let sid = wait_polling_ready(port)
+    assert_true(sid.length() > 0)
+    // 1. Unknown sid upgrade request is closed
+    let bad_ws = @websocket.Conn::connect(
+      "ws://127.0.0.1:\{port}/socket.io/?EIO=4&transport=websocket&sid=nonexistent",
+    )
+    expect_ws_closed(bad_ws)
+    bad_ws.close()
+    // 2. Valid upgrade: 2probe -> 3probe + polling GET gets 6 (noop), then 5 completes
+    let ws = @websocket.Conn::connect(
+      "ws://127.0.0.1:\{port}/socket.io/?EIO=4&transport=websocket&sid=\{sid}",
+    )
+    let c = TestClient::{ ws, }
+    c.ws.send_text("2probe")
+    inspect(c.recv_text(), content="3probe")
+    let (noop_resp, noop_body) = @http.get(
+      "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid}",
+    )
+    inspect(noop_resp.code, content="200")
+    inspect(noop_body.text(), content="6")
+    c.ws.send_text("5")
+    // 3. Duplicate upgrade WS with same sid is closed without harming upgraded session
+    let dup_ws = @websocket.Conn::connect(
+      "ws://127.0.0.1:\{port}/socket.io/?EIO=4&transport=websocket&sid=\{sid}",
+    )
+    expect_ws_closed(dup_ws)
+    dup_ws.close()
+    // Original upgraded session still works for Socket.IO CONNECT and events
+    c.ws.send_text("40")
+    assert_true(c.recv_text().has_prefix("40{"))
+    @async.sleep(30)
+    c.ws.send_text("42[\"echo\",\"upgraded-ok\"]")
+    inspect(c.recv_text(), content="42[\"echo-back\",\"upgraded-ok\"]")
+    c.ws.close()
+    group.return_immediately(())
+  })
+}

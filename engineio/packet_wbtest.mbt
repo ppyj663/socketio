@@ -40,13 +40,13 @@ test "websocket frames" {
 
 ///|
 test "invalid engine.io packets are rejected" {
-  for bad in ["abc", "", "7", "b!!!", "4a\u001e"] {
+  for bad in ["abc", "", "7", "b!!!", "bA", "b-_8=", "4a\u001e"] {
     let mut rejected = false
     try decode_polling_payload(bad) |> ignore catch {
       _ => rejected = true
     }
     if !rejected {
-      fail("should reject")
+      fail("should reject \{bad}")
     }
   }
   let mut rejected = false
@@ -54,4 +54,18 @@ test "invalid engine.io packets are rejected" {
     _ => rejected = true
   }
   assert_true(rejected)
+}
+
+///|
+test "empty binary packet and multi-packet polling payload" {
+  assert_true(encode_polling_packet(Packet::binary(b"")) == "b")
+  let empty_bin = decode_polling_payload("b")
+  inspect(empty_bin.length(), content="1")
+  assert_true(empty_bin[0] == Packet::binary(b""))
+  let multi = decode_polling_payload("4one\u001eb\u001e4two\u001ebAQID")
+  inspect(multi.length(), content="4")
+  assert_true(multi[0] == Packet::text("one"))
+  assert_true(multi[1] == Packet::binary(b""))
+  assert_true(multi[2] == Packet::text("two"))
+  assert_true(multi[3] == Packet::binary(b"\x01\x02\x03"))
 }
