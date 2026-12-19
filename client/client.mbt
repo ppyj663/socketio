@@ -757,11 +757,10 @@ async fn Client::polling_reader(self : Client, url : String) -> Unit {
         break
       }
       Some((response, body)) => {
-        if self.polling_paused {
-          break
-        }
         if response.code != 200 {
-          self.finish("transport close")
+          if !self.polling_paused {
+            self.finish("transport close")
+          }
           break
         }
         let text = body.text() catch { _ => "" }
