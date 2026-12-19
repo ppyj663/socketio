@@ -142,7 +142,7 @@ pub fn Socket::on(
 /// with the reason of the disconnection:
 ///
 /// - `client namespace disconnect`: the client left the namespace
-/// - `server namespace disconnect`: the server called QQSocket::disconnect`
+/// - `server namespace disconnect`: the server called `Socket::disconnect`
 /// - `transport close`: the underlying connection was closed by either side
 /// - `transport error`: the connection was closed because of invalid packets
 /// - `ping timeout`: the client stopped answering heartbeat pings
