@@ -8,9 +8,9 @@ import {
 }
 
 // Values
-pub async fn with_polling(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, setup? : (Client) -> Unit, upgrade? : Bool) -> Unit
+pub async fn with_polling(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, query? : Map[String, String], connect_timeout? : Int32, setup? : (Client) -> Unit, upgrade? : Bool) -> Unit
 
-pub async fn with_websocket(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, setup? : (Client) -> Unit) -> Unit
+pub async fn with_websocket(String, async (Client) -> Unit, nsp? : String, auth? : @packet.Value?, query? : Map[String, String], connect_timeout? : Int32, setup? : (Client) -> Unit) -> Unit
 
 // Errors
 pub suberror ConnectError {
@@ -53,6 +53,7 @@ pub fn Client::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[
 pub fn Client::id(Self) -> String
 pub fn Client::is_connected(Self) -> Bool
 pub fn Client::nsp(Self) -> String
+pub fn Client::off(Self, String) -> Unit
 pub fn Client::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Client::on_disconnect(Self, (String) -> Unit) -> Unit
 pub fn Client::transport(Self) -> Transport

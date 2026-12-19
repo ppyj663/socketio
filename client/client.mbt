@@ -173,6 +173,14 @@ pub fn Client::on(
 }
 
 ///|
+/// Removes all listeners registered for `event`.
+pub fn Client::off(self : Client, event : String) -> Unit {
+  let kept = self.listeners.filter(fn(entry) { entry.0 != event })
+  self.listeners.clear()
+  self.listeners.append(kept)
+}
+
+///|
 /// Registers a listener called once when the connection ends, with the
 /// reason: `io client disconnect`, `io server disconnect`, `ping timeout`,
 /// `transport close`, `transport error` or `parse error`.
@@ -428,8 +436,26 @@ fn Client::stop_buffering(self : Client) -> Unit {
 }
 
 ///|
+/// Appends extra query parameters to an Engine.IO endpoint URL.
+fn append_query(url : String, query : Map[String, String]) -> String {
+  let mut out = url
+  for k, v in query {
+    if k == "EIO" || k == "transport" || k == "sid" {
+      continue
+    }
+    out = out + "&" + k + "=" + v
+  }
+  out
+}
+
+///|
 /// Builds the Engine.IO endpoint URL for `base` and `transport`.
-fn endpoint(base : String, transport : String, sid : String?) -> String {
+fn endpoint(
+  base : String,
+  transport : String,
+  sid : String?,
+  query : Map[String, String],
+) -> String {
   let mut root = base
   if root.has_suffix("/") {
     root = root[:root.length() - 1].to_owned()
@@ -444,7 +470,7 @@ fn endpoint(base : String, transport : String, sid : String?) -> String {
     Some(s) => url = url + "&sid=" + s
     None => ()
   }
-  url
+  append_query(url, query)
 }
 
 ///|
@@ -522,10 +548,12 @@ pub async fn with_websocket(
   body : async (Client) -> Unit,
   nsp~ : String = "/",
   auth~ : @packet.Value? = None,
+  query~ : Map[String, String] = Map([]),
+  connect_timeout~ : Int32 = 20000,
   setup~ : (Client) -> Unit = fn(_client) { () },
 ) -> Unit {
   let client = Client::new(nsp, auth, Websocket)
-  let ws = @websocket.Conn::connect(endpoint(url, "websocket", None)) catch {
+  let ws = @websocket.Conn::connect(endpoint(url, "websocket", None, query)) catch {
     _ => raise ConnectError("cannot open websocket")
   }
   let mut failure : String? = None
@@ -533,12 +561,18 @@ pub async fn with_websocket(
     group.spawn_bg(async fn() { client.write_loop_ws(ws) })
     group.spawn_bg(async fn() { client.read_loop_ws(ws) })
     group.spawn_bg(async fn() { client.heartbeat_loop() })
-    match client.ready.get() {
-      true => ()
-      false =>
+    let ready_res = @async.with_timeout_opt(connect_timeout, async fn() {
+      client.ready.get()
+    }) catch {
+      _ => None
+    }
+    match ready_res {
+      Some(true) => ()
+      Some(false) =>
         failure = Some(
           client.connect_error.unwrap_or("connection closed during handshake"),
         )
+      None => failure = Some("connect timeout")
     }
     if failure is None {
       setup(client)
@@ -631,7 +665,11 @@ async fn Client::write_loop_ws(self : Client, ws : @websocket.Conn) -> Unit {
 
 ///|
 /// HTTP long-polling endpoint.
-fn polling_endpoint(base : String, sid : String?) -> String {
+fn polling_endpoint(
+  base : String,
+  sid : String?,
+  query : Map[String, String],
+) -> String {
   let mut root = base
   if root.has_suffix("/") {
     root = root[:root.length() - 1].to_owned()
@@ -646,7 +684,7 @@ fn polling_endpoint(base : String, sid : String?) -> String {
     Some(s) => url = url + "&sid=" + s
     None => ()
   }
-  url
+  append_query(url, query)
 }
 
 ///|
@@ -662,8 +700,11 @@ fn decode_polling(body : String) -> Array[@engineio.Packet]? {
 
 ///|
 /// Performs the polling handshake and returns the parsed handshake info.
-async fn polling_handshake(url : String) -> HandshakeInfo raise ConnectError {
-  let (response, body) = @http.get(polling_endpoint(url, None)) catch {
+async fn polling_handshake(
+  url : String,
+  query : Map[String, String],
+) -> HandshakeInfo raise ConnectError {
+  let (response, body) = @http.get(polling_endpoint(url, None, query)) catch {
     _ => raise ConnectError("cannot reach server")
   }
   if response.code != 200 {
@@ -687,7 +728,11 @@ async fn polling_handshake(url : String) -> HandshakeInfo raise ConnectError {
 
 ///|
 /// Sends queued packets with HTTP POST requests.
-async fn Client::polling_writer(self : Client, url : String) -> Unit {
+async fn Client::polling_writer(
+  self : Client,
+  url : String,
+  query : Map[String, String],
+) -> Unit {
   for ;; {
     let mut batch : Array[Out] = [self.out.get()]
     // gather packets that are already queued
@@ -714,7 +759,7 @@ async fn Client::polling_writer(self : Client, url : String) -> Unit {
         Handover => ()
       }
     }
-    if !self.post_payload(url, pending) {
+    if !self.post_payload(url, query, pending) {
       self.finish("transport error")
       break
     }
@@ -730,13 +775,17 @@ async fn Client::polling_writer(self : Client, url : String) -> Unit {
 async fn Client::post_payload(
   self : Client,
   url : String,
+  query : Map[String, String],
   pending : Array[String],
 ) -> Bool {
   if pending.length() == 0 {
     return true
   }
   let payload = pending.join("\u001e")
-  let result = @http.post(polling_endpoint(url, Some(self.engine_sid)), payload) catch {
+  let result = @http.post(
+    polling_endpoint(url, Some(self.engine_sid), query),
+    payload,
+  ) catch {
     _ => return false
   }
   result.0.code == 200
@@ -744,9 +793,15 @@ async fn Client::post_payload(
 
 ///|
 /// Receives packets with HTTP long-polling GET requests.
-async fn Client::polling_reader(self : Client, url : String) -> Unit {
+async fn Client::polling_reader(
+  self : Client,
+  url : String,
+  query : Map[String, String],
+) -> Unit {
   while !self.closed && !self.polling_paused {
-    let result = Some(@http.get(polling_endpoint(url, Some(self.engine_sid)))) catch {
+    let result = Some(
+      @http.get(polling_endpoint(url, Some(self.engine_sid), query)),
+    ) catch {
       _ => None
     }
     match result {
@@ -795,10 +850,12 @@ pub async fn with_polling(
   body : async (Client) -> Unit,
   nsp~ : String = "/",
   auth~ : @packet.Value? = None,
+  query~ : Map[String, String] = Map([]),
+  connect_timeout~ : Int32 = 20000,
   setup~ : (Client) -> Unit = fn(_client) { () },
   upgrade~ : Bool = true,
 ) -> Unit {
-  let info = polling_handshake(url)
+  let info = polling_handshake(url, query)
   let can_upgrade = info.upgrades.contains("websocket")
   let client = Client::new(nsp, auth, Polling)
   let mut upgraded_ws : @websocket.Conn? = None
@@ -808,15 +865,20 @@ pub async fn with_polling(
   client.reset_ping_deadline()
   client.send_connect()
   @async.with_task_group(async fn(group) {
-    group.spawn_bg(async fn() { client.polling_writer(url) })
-    group.spawn_bg(async fn() { client.polling_reader(url) })
+    group.spawn_bg(async fn() { client.polling_writer(url, query) })
+    group.spawn_bg(async fn() { client.polling_reader(url, query) })
     group.spawn_bg(async fn() { client.heartbeat_loop() })
-    let ok = match client.ready.get() {
-      true => true
-      false => false
+    let ready_res = @async.with_timeout_opt(connect_timeout, async fn() {
+      client.ready.get()
+    }) catch {
+      _ => None
+    }
+    let ok = match ready_res {
+      Some(true) => true
+      _ => false
     }
     if ok && upgrade && can_upgrade {
-      match client.upgrade(url) {
+      match client.upgrade(url, query) {
         Some(ws) => {
           upgraded_ws = Some(ws)
           group.spawn_bg(async fn() { client.write_loop_ws(ws) })
@@ -832,6 +894,8 @@ pub async fn with_polling(
     }
     let failure = if ok {
       None
+    } else if ready_res is None {
+      Some("connect timeout")
     } else {
       Some(client.connect_error.unwrap_or("connection closed during handshake"))
     }
@@ -860,9 +924,13 @@ pub async fn with_polling(
 /// same session, probes it, pauses polling and completes the upgrade.
 /// Returns the WebSocket on success. On failure the connection stays on
 /// polling and the upgrade is not retried.
-async fn Client::upgrade(self : Client, url : String) -> @websocket.Conn? {
+async fn Client::upgrade(
+  self : Client,
+  url : String,
+  query : Map[String, String],
+) -> @websocket.Conn? {
   let ws = @websocket.Conn::connect(
-    endpoint(url, "websocket", Some(self.engine_sid)),
+    endpoint(url, "websocket", Some(self.engine_sid), query),
   ) catch {
     _ => return None
   }

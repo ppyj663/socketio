@@ -439,3 +439,99 @@ async test "client stays connected while receiving server pings" {
     group.return_immediately(())
   })
 }
+
+///|
+async test "client supports auth rejection, off(), query params, and connect_timeout" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.add_namespace("/admin")
+  server.on_auth(fn(nsp, auth) {
+    if nsp == "/admin" {
+      match auth {
+        Some(Object(fields)) if fields.get("token") == Some(String("secret")) =>
+          None
+        _ => Some("Denied")
+      }
+    } else {
+      None
+    }
+  })
+  server.on_connection(fn(socket) {
+    socket.on("trigger", fn(_args, _ack) {
+      socket.emit("ping-ev", args=[String("one")])
+      socket.emit("ping-ev", args=[String("two")])
+    })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    @async.sleep(200)
+    // 1. Auth rejection raises ConnectError with server message
+    let mut rejected = ""
+    @client.with_websocket(
+      "http://127.0.0.1:\{port}",
+      nsp="/admin",
+      auth=Some(Object(Map([("token", String("wrong"))]))),
+      async fn(_client) { @async.sleep(10) },
+    ) catch {
+      @client.ConnectError(msg) => rejected = msg
+      e => rejected = e.to_string()
+    }
+    inspect(rejected, content="Denied")
+    // 2. Client::off removes listener and query params are accepted
+    let seen : Array[String] = []
+    @client.with_websocket(
+      "http://127.0.0.1:\{port}",
+      nsp="/admin",
+      auth=Some(Object(Map([("token", String("secret"))]))),
+      query=Map([("role", "tester")]),
+      setup=fn(client) {
+        client.on("ping-ev", fn(args, _ack) {
+          match args.get(0) {
+            Some(String(s)) => seen.push(s)
+            _ => ()
+          }
+          client.off("ping-ev")
+        })
+      },
+      async fn(client) {
+        client.emit("trigger")
+        @async.sleep(200)
+      },
+    )
+    inspect(seen.join(","), content="one")
+    group.return_immediately(())
+  })
+  // 3. connect_timeout triggers when server never completes Socket.IO CONNECT
+  let stall_port = free_port()
+  let stall_srv = @http.Server(@socket.Addr::parse("127.0.0.1:\{stall_port}"))
+  let mut timeout_err = ""
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      let (conn, _) = stall_srv.accept()
+      defer conn.close()
+      let req = conn.read_request()
+      let ws = @websocket.Conn::from_http_server(req, conn)
+      defer ws.close()
+      ws.send_text(
+        "0{\"sid\":\"stall\",\"upgrades\":[],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":1000000}",
+      )
+      // Never send 40 CONNECT
+      @async.sleep(2000)
+    })
+    @async.sleep(100)
+    @client.with_websocket(
+      "http://127.0.0.1:\{stall_port}",
+      connect_timeout=150,
+      async fn(_client) { @async.sleep(10) },
+    ) catch {
+      @client.ConnectError(msg) => timeout_err = msg
+      e => timeout_err = e.to_string()
+    }
+    group.return_immediately(())
+  })
+  inspect(timeout_err, content="connect timeout")
+}
