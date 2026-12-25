@@ -39,3 +39,33 @@ jobs:
 
       - name: Build examples
         run: moon build --target native
+
+      - name: Run examples (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          ./_build/native/debug/build/examples/chat/chat.exe &
+          CHAT_PID=$!
+          trap 'kill $CHAT_PID 2>/dev/null || true' EXIT
+          sleep 1
+          OUT=$(./_build/native/debug/build/examples/client/client.exe http://127.0.0.1:3000)
+          echo "$OUT"
+          echo "$OUT" | grep -q 'chat: hello from MoonBit'
+          echo "$OUT" | grep -q 'acknowledgement: \["delivered"\]'
+          echo "$OUT" | grep -q 'transport: websocket'
+
+      - name: Run examples (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $chat = Start-Process -FilePath ".\_build\native\debug\build\examples\chat\chat.exe" -PassThru -NoNewWindow
+          Start-Sleep -Seconds 1
+          try {
+            $out = (& ".\_build\native\debug\build\examples\client\client.exe" "http://127.0.0.1:3000") -join "`n"
+            Write-Output $out
+            if ($out -notmatch 'chat: hello from MoonBit' -or $out -notmatch 'acknowledgement: \["delivered"\]' -or $out -notmatch 'transport: websocket') {
+              throw "Example client output did not match expected chat/ack/transport"
+            }
+          } finally {
+            Stop-Process -Id $chat.Id -Force -ErrorAction SilentlyContinue
+          }

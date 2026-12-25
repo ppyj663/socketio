@@ -1,6 +1,6 @@
 name = "ppyj663/socketio"
 
-version = "0.3.0"
+version = "0.3.1"
 
 readme = "README.md"
 
