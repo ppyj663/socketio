@@ -39,6 +39,7 @@ pub struct Client {
   mut polling_paused : Bool
   probe_reply : @aqueue.Queue[Bool]
   mut upgrading : Bool
+  reader_stopped : @aqueue.Queue[Bool]
   writer_stopped : @aqueue.Queue[Bool]
   writer_done : @aqueue.Queue[Bool]
   mut ping_interval : Int64

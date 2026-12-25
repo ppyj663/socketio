@@ -50,6 +50,7 @@ pub struct Client {
   // Set while an upgrade probe is waiting for its answer.
   probe_reply : @async.Queue[Bool]
   mut upgrading : Bool
+  reader_stopped : @async.Queue[Bool]
   writer_stopped : @async.Queue[Bool]
   writer_done : @async.Queue[Bool]
   // Heartbeat monitoring (Engine.IO v4: pingInterval + pingTimeout).
@@ -89,6 +90,7 @@ fn Client::new(
     polling_paused: false,
     probe_reply: @async.Queue(kind=Unbounded),
     upgrading: false,
+    reader_stopped: @async.Queue(kind=Unbounded),
     writer_stopped: @async.Queue(kind=Unbounded),
     writer_done: @async.Queue(kind=Unbounded),
     ping_interval: 25000L,
@@ -897,14 +899,18 @@ async fn Client::polling_reader(
     }
     match result {
       None => {
-        if !self.polling_paused {
+        if !self.polling_paused &&
+          !self.upgrading &&
+          !(self.transport is Websocket) {
           self.finish("transport error")
         }
         break
       }
       Some((response, body)) => {
         if response.code != 200 {
-          if !self.polling_paused {
+          if !self.polling_paused &&
+            !self.upgrading &&
+            !(self.transport is Websocket) {
             self.finish("transport close")
           }
           break
@@ -912,14 +918,20 @@ async fn Client::polling_reader(
         let text = body.text() catch { _ => "" }
         match decode_polling(text) {
           None => {
-            self.finish("parse error")
+            if !self.polling_paused && !(self.transport is Websocket) {
+              self.finish("parse error")
+            }
             break
           }
           Some(packets) =>
             for packet in packets {
-              if packet.kind is Noop &&
-                (self.polling_paused || self.transport is Websocket) {
-                // The server ends polling with a noop after the upgrade.
+              if (packet.kind is Noop || packet.kind is Close) &&
+                (
+                  self.polling_paused ||
+                  self.upgrading ||
+                  self.transport is Websocket
+                ) {
+                // The server ends the superseded polling GET with a noop or close.
                 break
               }
               if !self.on_engine_packet(packet) {
@@ -930,6 +942,7 @@ async fn Client::polling_reader(
       }
     }
   }
+  ignore(self.reader_stopped.try_put(true) catch { _ => false })
 }
 
 ///|
@@ -1046,9 +1059,21 @@ async fn Client::upgrade(
     ws.close()
     return None
   }
-  // Pause polling: packets are buffered until the upgrade completes. The
-  // server answers the outstanding polling GET with a noop.
+  // Pause polling and wait for any in-flight polling GET to finish before
+  // completing the upgrade, so packets flushed with the server's noop are
+  // delivered and the old polling transport closes cleanly.
   self.polling_paused = true
+  ignore(
+    @async.with_timeout_opt(2000, async fn() {
+      ignore(self.reader_stopped.get())
+    }) catch {
+      _ => None
+    },
+  )
+  if self.closed {
+    ws.close()
+    return None
+  }
   ws.send_text("5") catch {
     _ => {
       ws.close()

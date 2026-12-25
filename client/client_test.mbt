@@ -598,3 +598,89 @@ async test "client once, on_any, and emit_with_ack_timeout" {
     content="fast:[\"pong\"] | slow_none:true | any:note:[\"a\"] | once:[\"a\"] | any:note:[\"b\"] | any:done:[]",
   )
 }
+
+///|
+async test "polling upgrade survives close packet on superseded polling GET" {
+  let port = free_port()
+  let http_server = @http.Server(@socket.Addr::parse("127.0.0.1:\{port}"))
+  let poll_release : @async.Queue[Bool] = @async.Queue(kind=Unbounded)
+  let mut sent_connect = false
+  let mut got_ack = ""
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      for ;; {
+        let (conn, _) = http_server.accept()
+        group.spawn_bg(async fn() {
+          defer conn.close()
+          for ;; {
+            let req = conn.read_request() catch { _ => break }
+            let is_ws = match req.headers.get("upgrade") {
+              Some(v) => v.to_lower() == "websocket"
+              None => false
+            }
+            if is_ws {
+              let ws = @websocket.Conn::from_http_server(req, conn) catch {
+                _ => break
+              }
+              defer ws.close()
+              // 1. Expect 2probe, answer 3probe AND end pending polling GET with "1" (Close)
+              let p1 = ws.recv() catch { _ => break }
+              if p1.read_all().text() == "2probe" {
+                ws.send_text("3probe")
+                ignore(poll_release.try_put(true) catch { _ => false })
+              }
+              // 2. Expect 5 (Upgrade)
+              let p2 = ws.recv() catch { _ => break }
+              if p2.read_all().text() != "5" {
+                break
+              }
+              // 3. Expect business event with ack over upgraded WebSocket
+              let p3 = ws.recv() catch { _ => break }
+              if p3.read_all().text().has_prefix("420[\"chat\"") {
+                ws.send_text("430[\"ok-after-upgrade\"]")
+              }
+              @async.sleep(300)
+              break
+            } else if req.meth is Get && !req.path.contains("sid=") {
+              conn
+              ..send_response(200, "OK")
+              ..write_string(
+                "0{\"sid\":\"upg-close\",\"upgrades\":[\"websocket\"],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":1000000}",
+              )
+              .end_response()
+            } else if req.meth is Post {
+              ignore(conn.read_all())
+              conn..send_response(200, "OK")..write_string("ok").end_response()
+            } else if !sent_connect {
+              sent_connect = true
+              conn
+              ..send_response(200, "OK")
+              ..write_string("40{\"sid\":\"sock-upg\"}")
+              .end_response()
+            } else {
+              // Hold polling GET until probe arrives, then answer with Engine.IO Close "1"
+              ignore(poll_release.get())
+              conn..send_response(200, "OK")..write_string("1").end_response()
+            }
+          }
+        })
+      }
+    })
+    @async.sleep(100)
+    @client.with_polling("http://127.0.0.1:\{port}", async fn(client) {
+      assert_true(client.is_connected())
+      assert_true(client.transport() is @client.Websocket)
+      match
+        client.emit_with_ack_timeout(
+          "chat",
+          args=[String("hi")],
+          timeout_ms=1000,
+        ) {
+        Some(args) => got_ack = describe(args)
+        None => got_ack = "timeout"
+      }
+    })
+    group.return_immediately(())
+  })
+  inspect(got_ack, content="[\"ok-after-upgrade\"]")
+}
