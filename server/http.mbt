@@ -109,10 +109,13 @@ async fn Server::handle_polling(
         }
       } else if request.meth is Post {
         let ct = request.headers.get("content-type")
-        if ct is Some("application/octet-stream") {
-          session.close_with("transport error")
-          self.respond(conn, 400, "bad request")
-          return
+        match ct {
+          Some(v) if v.to_lower().has_prefix("application/octet-stream") => {
+            session.close_with("transport error")
+            self.respond(conn, 400, "bad request")
+            return
+          }
+          _ => ()
         }
         if session.post_active {
           session.close_with("transport error")

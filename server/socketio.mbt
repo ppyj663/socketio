@@ -532,8 +532,13 @@ fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
         }
         let rest = args[1:].to_owned()
         let ack : ((Array[@packet.Value]) -> Unit)? = match packet.id {
-          Some(id) =>
+          Some(id) => {
+            let mut sent = false
             Some(fn(reply) {
+              if sent {
+                return
+              }
+              sent = true
               self.send_packet(
                 @packet.Packet::new(
                   Ack,
@@ -543,6 +548,7 @@ fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
                 ),
               )
             })
+          }
           None => None
         }
         let any_snapshot = self.any_listeners.copy()
@@ -628,7 +634,7 @@ let clients : Array[Client] = []
 ///|
 /// Closes Socket.IO clients that did not join any namespace within the
 /// connect timeout.
-fn check_connect_timeouts(server : Server) -> Unit {
+fn check_connect_timeouts(_server : Server) -> Unit {
   let now = @async.now()
   let keep : Array[Client] = []
   for c in clients {
@@ -636,7 +642,7 @@ fn check_connect_timeouts(server : Server) -> Unit {
       continue
     }
     if !c.joined_once &&
-      now - c.started_at >= server.options.connect_timeout.to_int64() {
+      now - c.started_at >= c.server.options.connect_timeout.to_int64() {
       c.close()
       continue
     }

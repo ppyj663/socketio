@@ -159,6 +159,7 @@ async fn Server::websocket_upgrade(
   let out : @async.Queue[WsOut] = @async.Queue(kind=Unbounded)
   session.upgrade_ws = Some(out)
   session.probe_ok = false
+  let upgrade_deadline = @async.now() + self.options.upgrade_timeout.to_int64()
   let link = WsLink::{ conn: ws, out, }
   let mut completed = false
   @async.with_task_group(async fn(group) {
@@ -167,7 +168,24 @@ async fn Server::websocket_upgrade(
       if session.closed {
         break
       }
-      match read_frame(ws, self.options.max_payload) {
+      let frame_read = if !completed {
+        let remaining = upgrade_deadline - @async.now()
+        if remaining <= 0L {
+          break
+        }
+        match
+          (@async.with_timeout_opt(remaining.to_int(), async fn() {
+            read_frame(ws, self.options.max_payload)
+          }) catch {
+            _ => None
+          }) {
+          Some(r) => r
+          None => break
+        }
+      } else {
+        read_frame(ws, self.options.max_payload)
+      }
+      match frame_read {
         Closed => break
         TooLarge => {
           if completed {

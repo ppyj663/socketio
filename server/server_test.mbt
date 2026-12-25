@@ -954,3 +954,41 @@ async test "long-polling never returns empty 200 after multi-packet flush" {
     group.return_immediately(())
   })
 }
+
+///|
+async test "stalled upgrade closes on upgrade_timeout while polling session survives" {
+  let port = free_port()
+  let options = @server.Options::new(upgrade_timeout=150)
+  let server = @server.Server::new(SocketIO, options~)
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let sid = wait_polling_ready(port)
+    assert_true(sid.length() > 0)
+    // Open an upgrade WS, send 2probe, get 3probe, then stall without sending 5
+    let ws1 = @websocket.Conn::connect(
+      "ws://127.0.0.1:\{port}/socket.io/?EIO=4&transport=websocket&sid=\{sid}",
+    )
+    let c1 = TestClient::{ ws: ws1, }
+    c1.ws.send_text("2probe")
+    inspect(c1.recv_text(), content="3probe")
+    // Must close on upgrade_timeout
+    expect_ws_closed(c1.ws)
+    c1.ws.close()
+    // Consume the noop produced during the stalled probe
+    let poll_url = "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid}"
+    let (r_noop, b_noop) = @http.get(poll_url)
+    inspect(r_noop.code, content="200")
+    inspect(b_noop.text(), content="6")
+    // Polling session is still alive and accepts a subsequent CONNECT
+    let (r_post, _) = @http.post(poll_url, "40")
+    inspect(r_post.code, content="200")
+    let (r_conn, b_conn) = @http.get(poll_url)
+    inspect(r_conn.code, content="200")
+    assert_true(b_conn.text().has_prefix("40{"))
+    group.return_immediately(())
+  })
+}
