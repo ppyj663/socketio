@@ -296,7 +296,9 @@ pub async fn Server::listen(self : Server, addr : String) -> Unit {
         defer conn.close()
         for ;; {
           let request = conn.read_request() catch { _ => break }
-          self.handle_request(request, conn)
+          self.handle_request(request, conn) catch {
+            _ => break
+          }
           if request.headers.get("upgrade") is Some(_) {
             break
           }

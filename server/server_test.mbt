@@ -1052,3 +1052,42 @@ async test "Socket::query, Socket data store, leave_all_rooms, and Server::room_
     content="role=admin; user=alice; removed=true; rooms_present=true; after_leave_all=true",
   )
 }
+
+///|
+async test "server survives abrupt client disconnects during writes" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.on_connection(fn(socket) {
+    socket.on("burst", fn(_args, _ack) {
+      for i in 0..<20 {
+        socket.emit("chunk", args=[String("payload-" + i.to_string())])
+      }
+    })
+    socket.on("ping-ok", fn(_args, ack) {
+      match ack {
+        Some(reply) => reply([String("alive")])
+        None => ()
+      }
+    })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    // First client requests a burst of frames and immediately closes the socket
+    let c1 = connect_when_ready(port)
+    @async.sleep(30)
+    c1.ws.send_text("42[\"burst\"]")
+    c1.ws.close()
+    @async.sleep(80)
+    // Second client must still be able to connect and receive acks normally
+    let c2 = TestClient::connect(port)
+    @async.sleep(30)
+    c2.ws.send_text("420[\"ping-ok\"]")
+    inspect(c2.recv_text(), content="430[\"alive\"]")
+    c2.ws.close()
+    group.return_immediately(())
+  })
+}

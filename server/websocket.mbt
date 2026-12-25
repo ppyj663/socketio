@@ -11,8 +11,11 @@ async fn WsLink::write_loop(self : WsLink) -> Unit {
     match self.out.get() {
       WsFrame(frame) =>
         match frame {
-          TextFrame(text) => self.conn.send_text(text)
-          BinaryFrame(bytes) => self.conn.send_binary(bytes)
+          TextFrame(text) => self.conn.send_text(text) catch { _ => break }
+          BinaryFrame(bytes) =>
+            self.conn.send_binary(bytes) catch {
+              _ => break
+            }
         }
       WsClose => {
         self.conn.send_close() catch {
