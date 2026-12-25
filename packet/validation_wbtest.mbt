@@ -240,3 +240,28 @@ test "encoding BinaryEvent or BinaryAck without binary data downgrades cleanly" 
   inspect(ack_header, content="35[\"ok\"]")
   assert_true(decode_string(ack_header).kind is Ack)
 }
+
+///|
+test "Value ergonomic accessors work on all variants" {
+  let obj = Value::Object(
+    Map([
+      ("name", String("alice")),
+      ("score", Value::number(99.5)),
+      ("active", Bool(true)),
+      ("raw", Binary(b"\xde\xad")),
+      ("tags", Array([String("v5")])),
+    ]),
+  )
+  inspect(obj.get("name").bind(Value::as_string).unwrap_or(""), content="alice")
+  debug_inspect(obj.get("score").bind(Value::as_number), content="Some(99.5)")
+  debug_inspect(obj.get("active").bind(Value::as_bool), content="Some(true)")
+  assert_true(obj.get("raw").bind(Value::as_bytes) == Some(b"\xde\xad"))
+  inspect(
+    obj.get("tags").bind(Value::as_array).unwrap_or([]).length(),
+    content="1",
+  )
+  assert_true(obj.as_object() is Some(_))
+  assert_true(obj.get("missing") is None)
+  assert_true(Value::Null.as_string() is None)
+  assert_true(Value::Null.get("x") is None)
+}

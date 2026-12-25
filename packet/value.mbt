@@ -145,3 +145,66 @@ pub fn Value::is_object(self : Value) -> Bool {
     _ => false
   }
 }
+
+///|
+/// Returns the string contents if this value is `String`, otherwise `None`.
+pub fn Value::as_string(self : Value) -> String? {
+  match self {
+    String(s) => Some(s)
+    _ => None
+  }
+}
+
+///|
+/// Returns the numeric value if this value is `Number`, otherwise `None`.
+pub fn Value::as_number(self : Value) -> Double? {
+  match self {
+    Number(n, ..) => Some(n)
+    _ => None
+  }
+}
+
+///|
+/// Returns the boolean value if this value is `Bool`, otherwise `None`.
+pub fn Value::as_bool(self : Value) -> Bool? {
+  match self {
+    Bool(b) => Some(b)
+    _ => None
+  }
+}
+
+///|
+/// Returns the binary payload if this value is `Binary`, otherwise `None`.
+pub fn Value::as_bytes(self : Value) -> Bytes? {
+  match self {
+    Binary(b) => Some(b)
+    _ => None
+  }
+}
+
+///|
+/// Returns the elements if this value is `Array`, otherwise `None`.
+pub fn Value::as_array(self : Value) -> Array[Value]? {
+  match self {
+    Array(items) => Some(items)
+    _ => None
+  }
+}
+
+///|
+/// Returns the field map if this value is `Object`, otherwise `None`.
+pub fn Value::as_object(self : Value) -> Map[String, Value]? {
+  match self {
+    Object(fields) => Some(fields)
+    _ => None
+  }
+}
+
+///|
+/// Looks up `key` if this value is `Object`, otherwise returns `None`.
+pub fn Value::get(self : Value, key : String) -> Value? {
+  match self {
+    Object(fields) => fields.get(key)
+    _ => None
+  }
+}

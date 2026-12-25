@@ -68,8 +68,15 @@ pub(all) enum Value {
   Object(Map[String, Value])
   Binary(Bytes)
 }
+pub fn Value::as_array(Self) -> Array[Self]?
+pub fn Value::as_bool(Self) -> Bool?
+pub fn Value::as_bytes(Self) -> Bytes?
+pub fn Value::as_number(Self) -> Double?
+pub fn Value::as_object(Self) -> Map[String, Self]?
+pub fn Value::as_string(Self) -> String?
 pub fn Value::equal(Self, Self) -> Bool
 pub fn Value::from_json(@json.Json) -> Self
+pub fn Value::get(Self, String) -> Self?
 pub fn Value::has_binary(Self) -> Bool
 pub fn Value::is_object(Self) -> Bool
 pub fn Value::number(Double) -> Self
