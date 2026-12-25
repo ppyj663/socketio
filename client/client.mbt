@@ -225,6 +225,22 @@ pub fn Client::off_any(self : Client) -> Unit {
 }
 
 ///|
+/// Suspends until the connection closes and returns the disconnect reason.
+/// If the connection is already closed, returns the reason immediately.
+pub async fn Client::wait_closed(self : Client) -> String {
+  match self.disconnect_reason {
+    Some(reason) => reason
+    None => {
+      let done : @async.Queue[String] = @async.Queue(kind=Unbounded)
+      self.on_disconnect(fn(reason) {
+        ignore(done.try_put(reason) catch { _ => false })
+      })
+      done.get()
+    }
+  }
+}
+
+///|
 /// Registers a listener called once when the connection ends, with the
 /// reason: `io client disconnect`, `io server disconnect`, `ping timeout`,
 /// `transport close`, `transport error` or `parse error`.
@@ -418,6 +434,9 @@ fn Client::on_packet(self : Client, packet : @packet.Packet) -> Unit {
   }
   match packet.kind {
     Connect => {
+      if self.connected {
+        return
+      }
       match packet.data {
         Some(Object(fields)) =>
           match fields.get("sid") {
@@ -489,8 +508,13 @@ fn Client::dispatch_event(self : Client, packet : @packet.Packet) -> Unit {
   }
   let rest = args[1:].to_owned()
   let ack : ((Array[@packet.Value]) -> Unit)? = match packet.id {
-    Some(id) =>
+    Some(id) => {
+      let mut sent = false
       Some(fn(reply) {
+        if sent {
+          return
+        }
+        sent = true
         self.send_packet(
           @packet.Packet::new(
             Ack,
@@ -500,6 +524,7 @@ fn Client::dispatch_event(self : Client, packet : @packet.Packet) -> Unit {
           ),
         )
       })
+    }
     None => None
   }
   let any_snapshot = self.any_listeners.copy()

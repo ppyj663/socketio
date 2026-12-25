@@ -63,6 +63,7 @@ pub fn Client::on_any(Self, (String, Array[@packet.Value], ((Array[@packet.Value
 pub fn Client::on_disconnect(Self, (String) -> Unit) -> Unit
 pub fn Client::once(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Client::transport(Self) -> Transport
+pub async fn Client::wait_closed(Self) -> String
 
 type Out
 

@@ -684,3 +684,43 @@ async test "polling upgrade survives close packet on superseded polling GET" {
   })
   inspect(got_ack, content="[\"ok-after-upgrade\"]")
 }
+
+///|
+async test "Client::wait_closed returns disconnect reason and ack replies are idempotent" {
+  let ack_count = [0]
+  let mut wait_reason = ""
+  with_server(
+    fn(server) {
+      server.on_connection(fn(socket) {
+        socket.emit_with_ack("ping-once", fn(_args) {
+          ack_count[0] = ack_count[0] + 1
+        })
+        socket.on("kick-me", fn(_args, _ack) { socket.disconnect() })
+      })
+    },
+    async fn(port) {
+      @client.with_websocket(
+        "http://127.0.0.1:\{port}",
+        setup=fn(client) {
+          client.on("ping-once", fn(_args, ack) {
+            match ack {
+              Some(reply) => {
+                // Calling reply twice must only send one ACK packet
+                reply([String("first")])
+                reply([String("second")])
+              }
+              None => ()
+            }
+          })
+        },
+        async fn(client) {
+          @async.sleep(100)
+          client.emit("kick-me")
+          wait_reason = client.wait_closed()
+        },
+      )
+    },
+  )
+  inspect(wait_reason, content="io server disconnect")
+  inspect(ack_count[0], content="1")
+}
