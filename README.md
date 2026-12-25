@@ -75,7 +75,8 @@ Inside `on_connection`:
 
 - `Socket::on`, `Socket::once`, `Socket::off`, `Socket::on_any` and `Socket::off_any` manage event listeners. When the client asked for an acknowledgement, the listener gets a callback that sends it.
 - `Socket::emit` sends an event. `Socket::emit_with_ack` and `Socket::emit_with_ack_timeout` send an event and receive the acknowledgement from the client (including binary data), with optional timeout handling.
-- `Socket::join`, `Socket::leave_room`, `Socket::in_room`, `Socket::rooms`, `Socket::broadcast`, and `Socket::broadcast_to` manage rooms and broadcast to other sockets in the namespace or a room. `Server::emit`, `Server::emit_to`, `Server::fetch_sockets`, `Server::sockets_in`, and `Server::disconnect_sockets` broadcast and inspect sockets across a namespace or room.
+- `Socket::join`, `Socket::leave_room`, `Socket::leave_all_rooms`, `Socket::in_room`, `Socket::rooms`, `Socket::broadcast`, and `Socket::broadcast_to` manage rooms and broadcast to other sockets in the namespace or a room. `Server::emit`, `Server::emit_to`, `Server::fetch_sockets`, `Server::sockets_in`, `Server::room_names`, and `Server::disconnect_sockets` broadcast and inspect sockets across a namespace or room.
+- `Socket::query`, `Socket::set_data`, `Socket::get_data`, and `Socket::remove_data` inspect handshake query parameters and store per-socket metadata.
 - `Server::on_auth` validates incoming namespace `CONNECT` auth payloads and rejects unauthorized clients with `CONNECT_ERROR`.
 - `Socket::is_connected` tells whether the socket is still connected to its namespace.
 - `Socket::on_disconnect` registers a listener that receives the reason of the disconnection.
@@ -94,7 +95,7 @@ Inside `on_connection`:
 })
 ```
 
-`with_websocket` connects directly over WebSocket. `with_polling` starts with HTTP long-polling and upgrades to WebSocket unless `upgrade=false` is passed. Both accept `nsp` (default `"/"`), `auth`, `query`, and `connect_timeout` (default `20000` ms), monitor server heartbeat pings (`pingInterval + pingTimeout`), and run the body until it returns or the connection ends. `Client::on`, `Client::once`, `Client::off`, `Client::on_any`, `Client::off_any`, `Client::emit`, `Client::emit_with_ack`, `Client::emit_with_ack_timeout`, `Client::on_disconnect`, `Client::wait_closed`, `Client::disconnect`, `Client::is_connected`, `Client::id` and `Client::transport` are the client counterparts of the server API.
+`with_websocket` connects directly over WebSocket. `with_polling` starts with HTTP long-polling and upgrades to WebSocket unless `upgrade=false` is passed. `with_reconnect` wraps either transport with exponential-backoff automatic reconnection on unexpected transport drops (`ReconnectOptions`). All accept `nsp` (default `"/"`), `auth`, `query`, and `connect_timeout` (default `20000` ms), monitor server heartbeat pings (`pingInterval + pingTimeout`), and run the body until it returns or the connection ends. `Client::on`, `Client::once`, `Client::off`, `Client::on_any`, `Client::off_any`, `Client::emit`, `Client::emit_with_ack`, `Client::emit_with_ack_timeout`, `Client::on_disconnect`, `Client::wait_closed`, `Client::disconnect`, `Client::is_connected`, `Client::id` and `Client::transport` are the client counterparts of the server API.
 
 ## Examples
 
