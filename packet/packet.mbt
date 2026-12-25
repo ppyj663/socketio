@@ -282,6 +282,9 @@ pub fn encode(packet : Packet) -> Array[Encoded] {
       }
       None => ()
     }
+    if attachments == 0 {
+      kind = if kind is BinaryEvent { Event } else { Ack }
+    }
   }
   let sb = StringBuilder()
   sb.write_string(kind.code().to_string())

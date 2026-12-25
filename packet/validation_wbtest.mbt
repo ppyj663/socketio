@@ -224,3 +224,19 @@ test "strict parser boundaries: fractional attachments, spaces before ack id, ba
     assert_true(res is Err(_))
   }
 }
+
+///|
+test "encoding BinaryEvent or BinaryAck without binary data downgrades cleanly" {
+  let ev = Packet::new(BinaryEvent, data=Some(Array([String("plain")])))
+  let ev_header = encode_header(ev)
+  inspect(ev_header, content="2[\"plain\"]")
+  assert_true(decode_string(ev_header).kind is Event)
+  let ack = Packet::new(
+    BinaryAck,
+    data=Some(Array([String("ok")])),
+    id=Some(5L),
+  )
+  let ack_header = encode_header(ack)
+  inspect(ack_header, content="35[\"ok\"]")
+  assert_true(decode_string(ack_header).kind is Ack)
+}

@@ -69,7 +69,7 @@ server.on_connection(fn(socket) {
 server.listen("0.0.0.0:3000")
 ```
 
-`Server::new(EngineIO)` serves plain Engine.IO on `/engine.io/`; `SocketIO` serves `/socket.io/`. Options such as `ping_interval`, `ping_timeout`, `max_payload`, `connect_timeout` and `cors_origin` are set with `Options::new`.
+`Server::new(EngineIO)` serves plain Engine.IO on `/engine.io/`; `SocketIO` serves `/socket.io/`. Options such as `ping_interval`, `ping_timeout`, `max_payload`, `connect_timeout`, `upgrade_timeout` and `cors_origin` are set with `Options::new`.
 
 Inside `on_connection`:
 
@@ -94,7 +94,7 @@ Inside `on_connection`:
 })
 ```
 
-`with_websocket` connects directly over WebSocket. `with_polling` starts with HTTP long-polling and upgrades to WebSocket unless `upgrade=false` is passed. Both accept `nsp` (default `"/"`), `auth`, `query`, and `connect_timeout` (default `20000` ms), monitor server heartbeat pings (`pingInterval + pingTimeout`), and run the body until it returns or the connection ends. `Client::on`, `Client::once`, `Client::off`, `Client::on_any`, `Client::off_any`, `Client::emit`, `Client::emit_with_ack`, `Client::emit_with_ack_timeout`, `Client::on_disconnect`, `Client::disconnect`, `Client::is_connected`, `Client::id` and `Client::transport` are the client counterparts of the server API.
+`with_websocket` connects directly over WebSocket. `with_polling` starts with HTTP long-polling and upgrades to WebSocket unless `upgrade=false` is passed. Both accept `nsp` (default `"/"`), `auth`, `query`, and `connect_timeout` (default `20000` ms), monitor server heartbeat pings (`pingInterval + pingTimeout`), and run the body until it returns or the connection ends. `Client::on`, `Client::once`, `Client::off`, `Client::on_any`, `Client::off_any`, `Client::emit`, `Client::emit_with_ack`, `Client::emit_with_ack_timeout`, `Client::on_disconnect`, `Client::wait_closed`, `Client::disconnect`, `Client::is_connected`, `Client::id` and `Client::transport` are the client counterparts of the server API.
 
 ## Examples
 
