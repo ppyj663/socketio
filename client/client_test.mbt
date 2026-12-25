@@ -724,3 +724,73 @@ async test "Client::wait_closed returns disconnect reason and ack replies are id
   inspect(wait_reason, content="io server disconnect")
   inspect(ack_count[0], content="1")
 }
+
+///|
+async test "with_reconnect retries after unexpected close and stops on clean disconnect" {
+  let port = free_port()
+  let http_server = @http.Server(@socket.Addr::parse("127.0.0.1:\{port}"))
+  let mut conn_num = 0
+  let attempts : Array[Int32] = []
+  let mut ack_reply = ""
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      for ;; {
+        let (conn, _) = http_server.accept()
+        conn_num = conn_num + 1
+        let n = conn_num
+        group.spawn_bg(async fn() {
+          defer conn.close()
+          let req = conn.read_request() catch { _ => return }
+          let ws = @websocket.Conn::from_http_server(req, conn) catch {
+            _ => return
+          }
+          defer ws.close()
+          if n == 1 {
+            // First connection drops immediately during handshake to force reconnect
+            ws.send_close() catch {
+              _ => ()
+            }
+            return
+          }
+          ws.send_text(
+            "0{\"sid\":\"rc-sid\",\"upgrades\":[],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":1000000}",
+          )
+          ignore(ws.recv() catch { _ => return }) // 40 CONNECT
+          ws.send_text("40{\"sid\":\"rc-sock\"}")
+          let ev = ws.recv() catch { _ => return }
+          if ev.read_all().text().has_prefix("420[\"hello\"") {
+            ws.send_text("430[\"reconnected\"]")
+          }
+          @async.sleep(200)
+        })
+      }
+    })
+    @async.sleep(80)
+    @client.with_reconnect(
+      "http://127.0.0.1:\{port}",
+      query=Map([("client", "reconn")]),
+      transport=Websocket,
+      options=@client.ReconnectOptions::new(
+        max_attempts=3,
+        initial_delay_ms=50,
+        max_delay_ms=150,
+      ),
+      on_reconnect=fn(attempt) { attempts.push(attempt) },
+      async fn(client) {
+        match
+          client.emit_with_ack_timeout(
+            "hello",
+            args=[String("reconnected")],
+            timeout_ms=1000,
+          ) {
+          Some(args) => ack_reply = describe(args)
+          None => ack_reply = "timeout"
+        }
+        client.disconnect()
+      },
+    )
+    group.return_immediately(())
+  })
+  inspect(attempts.length(), content="1")
+  inspect(ack_reply, content="[\"reconnected\"]")
+}

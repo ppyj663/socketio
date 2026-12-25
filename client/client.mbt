@@ -1128,3 +1128,118 @@ async fn Client::read_loop_upgraded(
   }
   self.finish("transport close")
 }
+
+///|
+/// Reconnection settings for `with_reconnect`.
+pub(all) struct ReconnectOptions {
+  max_attempts : Int32
+  initial_delay_ms : Int32
+  max_delay_ms : Int32
+}
+
+///|
+pub fn ReconnectOptions::new(
+  max_attempts~ : Int32 = 5,
+  initial_delay_ms~ : Int32 = 200,
+  max_delay_ms~ : Int32 = 5000,
+) -> ReconnectOptions {
+  { max_attempts, initial_delay_ms, max_delay_ms, }
+}
+
+///|
+fn should_reconnect(reason : String?) -> Bool {
+  match reason {
+    Some("transport close") | Some("transport error") | Some("ping timeout") =>
+      true
+    _ => false
+  }
+}
+
+///|
+/// Connects to a Socket.IO server and automatically reconnects with
+/// exponential backoff when the underlying transport drops unexpectedly
+/// (`transport close`, `transport error`, `ping timeout`, or an unreachable
+/// server). Intentional disconnections (`io client disconnect` and
+/// `io server disconnect`) stop without reconnecting.
+pub async fn with_reconnect(
+  url : String,
+  body : async (Client) -> Unit,
+  nsp~ : String = "/",
+  auth~ : @packet.Value? = None,
+  query~ : Map[String, String] = Map([]),
+  connect_timeout~ : Int32 = 20000,
+  transport~ : Transport = Polling,
+  upgrade~ : Bool = true,
+  options~ : ReconnectOptions = ReconnectOptions::new(),
+  setup~ : (Client) -> Unit = fn(_client) { () },
+  on_reconnect~ : (Int32) -> Unit = fn(_attempt) { () },
+) -> Unit {
+  let mut attempts = 0
+  let mut delay = if options.initial_delay_ms > 0 {
+    options.initial_delay_ms
+  } else {
+    50
+  }
+  let max_delay = if options.max_delay_ms >= delay {
+    options.max_delay_ms
+  } else {
+    delay
+  }
+  for ;; {
+    let mut last_reason : String? = None
+    let wrapped_setup = fn(client : Client) {
+      client.on_disconnect(fn(r) { last_reason = Some(r) })
+      setup(client)
+    }
+    let mut connect_err : String? = None
+    match transport {
+      Websocket =>
+        with_websocket(
+          url,
+          body,
+          nsp~,
+          auth~,
+          query~,
+          connect_timeout~,
+          setup=wrapped_setup,
+        ) catch {
+          ConnectError(msg) => connect_err = Some(msg)
+          e => raise e
+        }
+      Polling =>
+        with_polling(
+          url,
+          body,
+          nsp~,
+          auth~,
+          query~,
+          connect_timeout~,
+          setup=wrapped_setup,
+          upgrade~,
+        ) catch {
+          ConnectError(msg) => connect_err = Some(msg)
+          e => raise e
+        }
+    }
+    match connect_err {
+      Some(msg) => {
+        if attempts >= options.max_attempts {
+          raise ConnectError(msg)
+        }
+        attempts = attempts + 1
+        on_reconnect(attempts)
+        @async.sleep(delay)
+        delay = if delay * 2 > max_delay { max_delay } else { delay * 2 }
+      }
+      None =>
+        if should_reconnect(last_reason) && attempts < options.max_attempts {
+          attempts = attempts + 1
+          on_reconnect(attempts)
+          @async.sleep(delay)
+          delay = if delay * 2 > max_delay { max_delay } else { delay * 2 }
+        } else {
+          break
+        }
+    }
+  }
+}
