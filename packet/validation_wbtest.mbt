@@ -69,7 +69,7 @@ test "payload types of CONNECT, DISCONNECT, ACK and CONNECT_ERROR are checked" {
     content="4\"Not authorized\"",
   )
   assert_false(is_rejected("4/admin,{\"message\":\"Invalid namespace\"}"))
-  for bad in ["4[]", "4null", "4true"] {
+  for bad in ["4", "4/admin,", "4[]", "4null", "4true"] {
     if !is_rejected(bad) {
       fail("should reject \{bad}")
     }

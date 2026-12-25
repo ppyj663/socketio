@@ -209,9 +209,10 @@ pub fn decode_string(text : String) -> Packet raise DecodeError {
         }
       None => raise DecodeError("invalid payload")
     }
-    // payload is mandatory for EVENT and ACK packets
+    // payload is mandatory for EVENT, ACK and CONNECT_ERROR packets
   } else if kind is Event ||
     kind is Ack ||
+    kind is ConnectError ||
     kind is BinaryEvent ||
     kind is BinaryAck {
     raise DecodeError("invalid payload")
