@@ -18,6 +18,7 @@ pub struct Socket {
   disconnect_listeners : Array[(String) -> Unit]
   mut disconnect_reason : String?
   rooms : Array[String]
+  data : Map[String, @packet.Value]
   // Events/acks that arrive before the deferred on_connect callback registers listeners.
   mut ready : Bool
   early_packets : Array[@packet.Packet]
@@ -57,6 +58,34 @@ pub fn Socket::is_connected(self : Socket) -> Bool {
 /// The payload sent by the client in its CONNECT packet, if any.
 pub fn Socket::auth(self : Socket) -> @packet.Value? {
   self.auth
+}
+
+///|
+/// Returns a copy of the query parameters sent on the Engine.IO handshake.
+pub fn Socket::query(self : Socket) -> Map[String, String] {
+  self.client.session.query()
+}
+
+///|
+/// Stores a custom value associated with this socket under `key`.
+pub fn Socket::set_data(
+  self : Socket,
+  key : String,
+  value : @packet.Value,
+) -> Unit {
+  self.data[key] = value
+}
+
+///|
+/// Retrieves the custom value stored under `key` for this socket, if any.
+pub fn Socket::get_data(self : Socket, key : String) -> @packet.Value? {
+  self.data.get(key)
+}
+
+///|
+/// Removes any custom value stored under `key` for this socket.
+pub fn Socket::remove_data(self : Socket, key : String) -> Unit {
+  self.data.remove(key)
 }
 
 ///|
@@ -263,6 +292,15 @@ pub fn Socket::in_room(self : Socket, room : String) -> Bool {
 /// Returns the list of rooms this socket currently belongs to.
 pub fn Socket::rooms(self : Socket) -> Array[String] {
   self.rooms.copy()
+}
+
+///|
+/// Removes this socket from all custom rooms while keeping its own `sid` room.
+pub fn Socket::leave_all_rooms(self : Socket) -> Unit {
+  self.rooms.clear()
+  if self.is_connected() {
+    self.rooms.push(self.sid)
+  }
 }
 
 ///|
@@ -492,6 +530,7 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     disconnect_listeners: [],
     disconnect_reason: None,
     rooms: [sid],
+    data: Map([]),
     ready: self.server.on_connect is None,
     early_packets: [],
   }

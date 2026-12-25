@@ -67,7 +67,7 @@ async fn Server::handle_websocket(
     return
   }
   match query.get("sid") {
-    None => self.websocket_handshake(ws)
+    None => self.websocket_handshake(ws, query)
     Some(sid) => self.websocket_upgrade(ws, sid)
   }
 }
@@ -116,8 +116,9 @@ async fn Server::serve_websocket(
 async fn Server::websocket_handshake(
   self : Server,
   ws : @websocket.Conn,
+  query : Map[String, String],
 ) -> Unit {
-  let session = self.new_session(Websocket)
+  let session = self.new_session(Websocket, query)
   self.attach_layer(session)
   let out : @async.Queue[WsOut] = @async.Queue(kind=Unbounded)
   session.ws_out = Some(out)

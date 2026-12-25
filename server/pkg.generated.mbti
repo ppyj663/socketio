@@ -58,11 +58,13 @@ pub fn Server::new(Mode, options? : Options, path? : String?) -> Self
 pub fn Server::on_auth(Self, (String, @packet.Value?) -> String?) -> Unit
 pub fn Server::on_connection(Self, (Socket) -> Unit) -> Unit
 pub fn Server::on_message(Self, (Session, @engineio.Payload) -> Unit) -> Unit
+pub fn Server::room_names(Self, nsp? : String) -> Array[String]
 pub fn Server::sockets_in(Self, String, nsp? : String) -> Array[Socket]
 
 pub struct Session {
   sid : String
   mut transport : TransportKind
+  query : Map[String, String]
   outbox : Array[@engineio.Packet]
   mut closed : Bool
   mut poll_waiting : Bool
@@ -81,6 +83,7 @@ pub struct Session {
 pub fn Session::close(Self) -> Unit
 pub fn Session::id(Self) -> String
 pub fn Session::is_closed(Self) -> Bool
+pub fn Session::query(Self) -> Map[String, String]
 pub fn Session::send_message(Self, @engineio.Payload) -> Unit
 
 type SessionHandler
@@ -98,6 +101,7 @@ pub struct Socket {
   disconnect_listeners : Array[(String) -> Unit]
   mut disconnect_reason : String?
   rooms : Array[String]
+  data : Map[String, @packet.Value]
   mut ready : Bool
   early_packets : Array[@packet.Packet]
 }
@@ -108,10 +112,12 @@ pub fn Socket::disconnect(Self) -> Unit
 pub fn Socket::emit(Self, String, args? : Array[@packet.Value], id? : Int64?) -> Unit
 pub fn Socket::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[@packet.Value]) -> Unit) -> Unit
 pub async fn Socket::emit_with_ack_timeout(Self, String, args? : Array[@packet.Value], timeout_ms? : Int32) -> Array[@packet.Value]?
+pub fn Socket::get_data(Self, String) -> @packet.Value?
 pub fn Socket::id(Self) -> String
 pub fn Socket::in_room(Self, String) -> Bool
 pub fn Socket::is_connected(Self) -> Bool
 pub fn Socket::join(Self, String) -> Unit
+pub fn Socket::leave_all_rooms(Self) -> Unit
 pub fn Socket::leave_room(Self, String) -> Unit
 pub fn Socket::nsp(Self) -> String
 pub fn Socket::off(Self, String) -> Unit
@@ -120,7 +126,10 @@ pub fn Socket::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -
 pub fn Socket::on_any(Self, (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Socket::on_disconnect(Self, (String) -> Unit) -> Unit
 pub fn Socket::once(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
+pub fn Socket::query(Self) -> Map[String, String]
+pub fn Socket::remove_data(Self, String) -> Unit
 pub fn Socket::rooms(Self) -> Array[String]
+pub fn Socket::set_data(Self, String, @packet.Value) -> Unit
 
 #derive(Eq, @debug.Debug)
 type TransportKind

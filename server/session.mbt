@@ -40,6 +40,7 @@ struct SessionHandler {
 pub struct Session {
   sid : String
   mut transport : TransportKind
+  query : Map[String, String]
   outbox : Array[@engineio.Packet]
   mut closed : Bool
   mut poll_waiting : Bool
@@ -60,10 +61,19 @@ pub struct Session {
 }
 
 ///|
-fn Session::new(sid : String, transport : TransportKind) -> Session {
+fn Session::new(
+  sid : String,
+  transport : TransportKind,
+  query : Map[String, String],
+) -> Session {
+  let q : Map[String, String] = Map([])
+  for k, v in query {
+    q[k] = v
+  }
   {
     sid,
     transport,
+    query: q,
     outbox: [],
     closed: false,
     poll_waiting: false,
@@ -162,6 +172,16 @@ pub fn Session::is_closed(self : Session) -> Bool {
 ///|
 pub fn Session::id(self : Session) -> String {
   self.sid
+}
+
+///|
+/// Returns a copy of the query parameters sent on the Engine.IO handshake.
+pub fn Session::query(self : Session) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  for k, v in self.query {
+    out[k] = v
+  }
+  out
 }
 
 ///|

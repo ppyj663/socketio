@@ -992,3 +992,63 @@ async test "stalled upgrade closes on upgrade_timeout while polling session surv
     group.return_immediately(())
   })
 }
+
+///|
+async test "Socket::query, Socket data store, leave_all_rooms, and Server::room_names" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  let captured : Array[String] = []
+  server.on_connection(fn(socket) {
+    let q = socket.query()
+    captured.push("role=" + q.get("role").unwrap_or(""))
+    socket.set_data("user", String("alice"))
+    captured.push(
+      "user=" +
+      socket.get_data("user").bind(@packet.Value::as_string).unwrap_or(""),
+    )
+    socket.remove_data("user")
+    captured.push("removed=" + (socket.get_data("user") is None).to_string())
+    socket.join("r1")
+    socket.join("r2")
+    let has_both = server.room_names().contains("r1") &&
+      server.room_names().contains("r2")
+    captured.push("rooms_present=" + has_both.to_string())
+    socket.leave_all_rooms()
+    captured.push(
+      "after_leave_all=" +
+      (socket.rooms().length() == 1 && socket.in_room(socket.id())).to_string(),
+    )
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let mut ws : @websocket.Conn? = None
+    for _ in 0..<50 {
+      @async.sleep(50)
+      ws = Some(
+        @websocket.Conn::connect(
+          "ws://127.0.0.1:\{port}/socket.io/?EIO=4&transport=websocket&role=admin",
+        ),
+      ) catch {
+        _ => None
+      }
+      if ws is Some(_) {
+        break
+      }
+    }
+    let c = TestClient::{ ws: ws.unwrap(), }
+    assert_true(c.recv_text().has_prefix("0{"))
+    c.ws.send_text("40")
+    assert_true(c.recv_text().has_prefix("40{"))
+    @async.sleep(60)
+    c.ws.close()
+    group.return_immediately(())
+  })
+  inspect(
+    captured.join("; "),
+    content="role=admin; user=alice; removed=true; rooms_present=true; after_leave_all=true",
+  )
+}

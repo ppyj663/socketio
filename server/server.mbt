@@ -90,12 +90,16 @@ fn Server::handshake_json(
 }
 
 ///|
-fn Server::new_session(self : Server, transport : TransportKind) -> Session {
+fn Server::new_session(
+  self : Server,
+  transport : TransportKind,
+  query : Map[String, String],
+) -> Session {
   let mut sid = generate_sid()
   while self.sessions.contains(sid) {
     sid = generate_sid()
   }
-  let session = Session::new(sid, transport)
+  let session = Session::new(sid, transport, query)
   self.sessions[sid] = session
   session.start_heartbeat(self)
   session
@@ -240,6 +244,22 @@ pub fn Server::disconnect_sockets(self : Server, nsp~ : String = "/") -> Unit {
   for s in targets {
     s.disconnect()
   }
+}
+
+///|
+/// Returns all distinct room names currently occupied in `nsp` (default `"/"`).
+pub fn Server::room_names(self : Server, nsp~ : String = "/") -> Array[String] {
+  let rooms : Array[String] = []
+  for s in self.sockets {
+    if s.is_connected() && s.nsp == nsp {
+      for r in s.rooms {
+        if !rooms.contains(r) {
+          rooms.push(r)
+        }
+      }
+    }
+  }
+  rooms
 }
 
 ///|

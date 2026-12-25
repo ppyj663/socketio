@@ -81,7 +81,7 @@ async fn Server::handle_polling(
     None =>
       // handshake: GET only
       if request.meth is Get {
-        let session = self.new_session(Polling)
+        let session = self.new_session(Polling, query)
         self.attach_layer(session)
         let body = "0" + self.handshake_json(session.sid, Polling)
         self.respond(conn, 200, body)
