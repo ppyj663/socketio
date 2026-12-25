@@ -898,3 +898,59 @@ async test "Socket::emit_with_ack_timeout returns Some on reply and None on time
     group.return_immediately(())
   })
 }
+
+///|
+async test "long-polling never returns empty 200 after multi-packet flush" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.on_connection(fn(socket) {
+    socket.on("chat", fn(args, ack) {
+      // Emit two packets in the same handler while a polling GET is waiting
+      server.emit("chat", args~, nsp=socket.nsp())
+      match ack {
+        Some(reply) => reply([String("delivered")])
+        None => ()
+      }
+    })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let sid = wait_polling_ready(port)
+    assert_true(sid.length() > 0)
+    let url = "http://127.0.0.1:\{port}/socket.io/?EIO=4&transport=polling&sid=\{sid}"
+    let (r_conn, _) = @http.post(url, "40")
+    inspect(r_conn.code, content="200")
+    let (r_open, open_body) = @http.get(url)
+    inspect(r_open.code, content="200")
+    assert_true(open_body.text().has_prefix("40{"))
+    @async.sleep(30)
+    // Start a pending GET, then POST a chat event with ack so 2 packets flush together
+    let mut first_payload = ""
+    @async.with_task_group(async fn(g2) {
+      g2.spawn_bg(async fn() {
+        let (r1, b1) = @http.get(url)
+        inspect(r1.code, content="200")
+        first_payload = b1.text()
+      })
+      @async.sleep(40)
+      let (r_post, _) = @http.post(url, "420[\"chat\",\"hi\"]")
+      inspect(r_post.code, content="200")
+      @async.sleep(100)
+    })
+    assert_true(first_payload.contains("42[\"chat\",\"hi\"]"))
+    assert_true(first_payload.contains("430[\"delivered\"]"))
+    // The next GET must block waiting for new data, NOT return an empty 200 immediately
+    let early = @async.with_timeout_opt(150, async fn() {
+      let (r2, b2) = @http.get(url)
+      (r2.code, b2.text())
+    }) catch {
+      _ => None
+    }
+    assert_true(early is None)
+    group.return_immediately(())
+  })
+}

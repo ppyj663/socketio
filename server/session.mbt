@@ -253,20 +253,26 @@ async fn Session::poll(self : Session, server : Server) -> PollReply {
     }
     return PollStatus(400)
   }
-  if self.outbox.length() > 0 {
-    return PollPackets(self.take_outbox())
-  }
-  self.poll_waiting = true
   ignore(server)
-  ignore(self.poll_signal.get())
-  self.poll_waiting = false
+  while self.outbox.length() == 0 &&
+        !self.closed &&
+        !self.upgraded &&
+        !(self.transport is Websocket) {
+    // Drain stale wakeup tokens left by previous multi-packet writes.
+    while (self.poll_signal.try_get() catch { _ => None }) is Some(_) {
+      ()
+    }
+    if self.outbox.length() > 0 || self.closed {
+      break
+    }
+    self.poll_waiting = true
+    ignore(self.poll_signal.get())
+    self.poll_waiting = false
+  }
   if self.outbox.length() > 0 {
     return PollPackets(self.take_outbox())
   }
-  if self.closed {
-    return PollStatus(400)
-  }
-  PollPackets([])
+  PollStatus(400)
 }
 
 ///|
