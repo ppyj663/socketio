@@ -11,12 +11,22 @@ The library provides:
 
 The library can talk to existing Socket.IO servers and clients.
 
+- **Package Registry**: [ppyj663/socketio on mooncakes.io](https://mooncakes.io/docs/ppyj663/socketio)
+
 ## Requirements
 
-- MoonBit toolchain with `moonc` >= 1.0.0-rc1 (developed and tested with `moon 0.1.20261126` and `moonc v1.0.0-rc1+3c0520448`)
+- MoonBit toolchain with `moonc` >= 1.0.0-rc3 (verified on `moon 0.1.20261218` and `moonc v1.0.0-rc3+59b6157b9`)
 - `moonbitlang/async` 0.22.11 (server and client packages; the protocol packages have no dependencies and build on every backend)
 
 The server and client packages target the native backend.
+
+## Installation
+
+Add `ppyj663/socketio` to an existing MoonBit module:
+
+```sh
+moon add ppyj663/socketio
+```
 
 ## Build and test
 
@@ -24,6 +34,7 @@ The server and client packages target the native backend.
 moon update
 moon check --deny-warn
 moon test --target native
+moon test --target all --release
 moon build --target native
 ```
 

@@ -37,6 +37,9 @@ jobs:
       - name: Test protocol packages on all targets
         run: moon test --target all
 
+      - name: Test all targets in release mode
+        run: moon test --target all --release
+
       - name: Build examples
         run: moon build --target native
 
