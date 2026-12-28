@@ -15,7 +15,7 @@ The library can talk to existing Socket.IO servers and clients.
 
 ## Requirements
 
-- MoonBit toolchain with `moonc` >= 1.0.0-rc3 (verified on `moon 0.1.20261218` and `moonc v1.0.0-rc3+59b6157b9`)
+- MoonBit toolchain
 - `moonbitlang/async` 0.22.11 (server and client packages; the protocol packages have no dependencies and build on every backend)
 
 The server and client packages target the native backend.
