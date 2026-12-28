@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "ppyj663/socketio/server"
 
 import {
@@ -44,6 +44,8 @@ pub struct Server {
   sessions : Map[String, Session]
   namespaces : Array[String]
   sockets : Array[Socket]
+  sio_clients : Array[Client]
+  deferred_connect : Array[(Int64, (Socket) -> Unit, Socket)]
   mut on_connect : ((Socket) -> Unit)?
   mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?

@@ -44,6 +44,8 @@ pub struct Server {
   sessions : Map[String, Session]
   namespaces : Array[String]
   sockets : Array[Socket]
+  sio_clients : Array[Client]
+  deferred_connect : Array[(Int64, (Socket) -> Unit, Socket)]
   mut on_connect : ((Socket) -> Unit)?
   mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
@@ -70,6 +72,8 @@ pub fn Server::new(
     sessions: Map([]),
     namespaces: ["/"],
     sockets: [],
+    sio_clients: [],
+    deferred_connect: [],
     on_connect: None,
     on_auth: None,
     on_engine_message: None,
@@ -276,7 +280,7 @@ async fn Server::timer_loop(self : Server) -> Unit {
       s.tick(self, now) |> ignore
     }
     if self.mode is SocketIO {
-      check_connect_timeouts(self)
+      self.check_connect_timeouts()
     }
     self.sweep()
   }
@@ -289,7 +293,7 @@ pub async fn Server::listen(self : Server, addr : String) -> Unit {
   defer http_server.close()
   @async.with_task_group(async fn(group) {
     group.spawn_bg(async fn() { self.timer_loop() })
-    group.spawn_bg(async fn() { run_deferred_connects() })
+    group.spawn_bg(async fn() { self.run_deferred_connects() })
     for ;; {
       let (conn, _) = http_server.accept()
       group.spawn_bg(async fn() {

@@ -543,7 +543,7 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     @packet.Packet::new(Connect, nsp=packet.nsp, data=Some(Object(fields))),
   )
   match self.server.on_connect {
-    Some(cb) => deferred_connect.push((@async.now(), cb, socket))
+    Some(cb) => self.server.deferred_connect.push((@async.now(), cb, socket))
     None => ()
   }
 }
@@ -611,16 +611,13 @@ fn Socket::on_packet(self : Socket, packet : @packet.Packet) -> Unit {
 ///|
 /// Connection callbacks are invoked on a later scheduler turn, after the
 /// CONNECT response has been written, like the reference implementation does.
-let deferred_connect : Array[(Int64, (Socket) -> Unit, Socket)] = []
-
-///|
-async fn run_deferred_connects() -> Unit {
+async fn Server::run_deferred_connects(self : Server) -> Unit {
   for ;; {
     @async.sleep(2)
     let now = @async.now()
     let remaining : Array[(Int64, (Socket) -> Unit, Socket)] = []
     let ready : Array[((Socket) -> Unit, Socket)] = []
-    for item in deferred_connect {
+    for item in self.deferred_connect {
       let (queued_at, cb, socket) = item
       if now - queued_at >= 5L {
         ready.push((cb, socket))
@@ -628,8 +625,8 @@ async fn run_deferred_connects() -> Unit {
         remaining.push(item)
       }
     }
-    deferred_connect.clear()
-    deferred_connect.append(remaining)
+    self.deferred_connect.clear()
+    self.deferred_connect.append(remaining)
     for item in ready {
       let (cb, socket) = item
       cb(socket)
@@ -657,7 +654,7 @@ fn Server::attach_socketio(self : Server, session : Session) -> Unit {
     closed: false,
     started_at: @async.now(),
   }
-  clients.push(client)
+  self.sio_clients.push(client)
   session.handler = Some({
     on_message: fn(payload) { client.on_message(payload) },
     on_close: fn() {
@@ -668,25 +665,22 @@ fn Server::attach_socketio(self : Server, session : Session) -> Unit {
 }
 
 ///|
-let clients : Array[Client] = []
-
-///|
 /// Closes Socket.IO clients that did not join any namespace within the
 /// connect timeout.
-fn check_connect_timeouts(_server : Server) -> Unit {
+fn Server::check_connect_timeouts(self : Server) -> Unit {
   let now = @async.now()
   let keep : Array[Client] = []
-  for c in clients {
+  for c in self.sio_clients {
     if c.closed || c.session.closed {
       continue
     }
     if !c.joined_once &&
-      now - c.started_at >= c.server.options.connect_timeout.to_int64() {
+      now - c.started_at >= self.options.connect_timeout.to_int64() {
       c.close()
       continue
     }
     keep.push(c)
   }
-  clients.clear()
-  clients.append(keep)
+  self.sio_clients.clear()
+  self.sio_clients.append(keep)
 }
