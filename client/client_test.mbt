@@ -794,3 +794,82 @@ async test "with_reconnect retries after unexpected close and stops on clean dis
   inspect(attempts.length(), content="1")
   inspect(ack_reply, content="[\"reconnected\"]")
 }
+
+///|
+async test "client multiplexes multiple namespaces over one connection" {
+  let log : Array[String] = []
+  with_server(
+    fn(server) {
+      server.add_namespace("/admin")
+      server.on_connection(fn(socket) {
+        socket.on("echo", fn(args, ack) {
+          let reply : Array[@packet.Value] = [String(socket.nsp())]
+          reply.append(args)
+          match ack {
+            Some(cb) => cb(reply)
+            None => ()
+          }
+        })
+      })
+    },
+    async fn(port) {
+      @client.with_polling("http://127.0.0.1:\{port}", async fn(root) {
+        // 1. Open /admin on the same Engine.IO connection
+        let admin = root.open_namespace(
+          "/admin",
+          auth=Some(Object(Map([("role", String("root"))]))),
+        )
+        assert_true(admin.is_connected())
+        assert_true(admin.transport() == root.transport())
+        // 2. Unknown namespace raises ConnectError without closing root or /admin
+        let mut unknown_err = ""
+        ignore(
+          root.open_namespace("/missing") catch {
+            @client.ConnectError(msg) => {
+              unknown_err = msg
+              root
+            }
+            e => raise e
+          },
+        )
+        log.push("unknown:" + unknown_err)
+        // 3. Exchange acks independently on both "/" and "/admin"
+        match
+          root.emit_with_ack_timeout(
+            "echo",
+            args=[String("from-root")],
+            timeout_ms=1000,
+          ) {
+          Some(args) => log.push("root:" + describe(args))
+          None => ()
+        }
+        match
+          admin.emit_with_ack_timeout(
+            "echo",
+            args=[String("from-admin")],
+            timeout_ms=1000,
+          ) {
+          Some(args) => log.push("admin:" + describe(args))
+          None => ()
+        }
+        // 4. Disconnecting /admin leaves root connected and working
+        admin.disconnect()
+        assert_false(admin.is_connected())
+        assert_true(root.is_connected())
+        match
+          root.emit_with_ack_timeout(
+            "echo",
+            args=[String("after-admin-leave")],
+            timeout_ms=1000,
+          ) {
+          Some(args) => log.push("root2:" + describe(args))
+          None => ()
+        }
+      })
+    },
+  )
+  inspect(
+    log.join(" | "),
+    content="unknown:Invalid namespace | root:[\"/\",\"from-root\"] | admin:[\"/admin\",\"from-admin\"] | root2:[\"/\",\"after-admin-leave\"]",
+  )
+}

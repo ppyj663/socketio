@@ -61,6 +61,9 @@ pub struct Client {
   // Events received before the application could register listeners.
   early_events : Array[@packet.Packet]
   mut buffering : Bool
+  // Multi-namespace multiplexing over one shared Engine.IO connection.
+  parent : Client?
+  peers : Map[String, Client]
 }
 
 ///|
@@ -68,6 +71,7 @@ fn Client::new(
   nsp : String,
   auth : @packet.Value?,
   transport : Transport,
+  parent~ : Client? = None,
 ) -> Client {
   {
     nsp,
@@ -99,6 +103,16 @@ fn Client::new(
     heartbeat_active: false,
     early_events: [],
     buffering: true,
+    parent,
+    peers: Map([]),
+  }
+}
+
+///|
+fn Client::root(self : Client) -> Client {
+  match self.parent {
+    Some(p) => p
+    None => self
   }
 }
 
@@ -117,7 +131,7 @@ pub fn Client::nsp(self : Client) -> String {
 ///|
 /// The transport currently in use.
 pub fn Client::transport(self : Client) -> Transport {
-  self.transport
+  self.root().transport
 }
 
 ///|
@@ -153,10 +167,14 @@ fn Client::send_packet(self : Client, packet : @packet.Packet) -> Unit {
   if self.closed {
     return
   }
+  let target = self.root()
+  if target.closed {
+    return
+  }
   for item in @packet.encode(packet) {
     match item {
-      Text(text) => self.send_engine(@engineio.Packet::text(text))
-      Binary(bytes) => self.send_engine(@engineio.Packet::binary(bytes))
+      Text(text) => target.send_engine(@engineio.Packet::text(text))
+      Binary(bytes) => target.send_engine(@engineio.Packet::binary(bytes))
     }
   }
 }
@@ -344,7 +362,9 @@ pub async fn Client::emit_with_ack_timeout(
 }
 
 ///|
-/// Leaves the namespace and closes the connection.
+/// Leaves the namespace and, for the primary client, closes the underlying
+/// connection. For a multiplexed namespace opened with `open_namespace`,
+/// leaves only that namespace without closing the shared connection.
 pub fn Client::disconnect(self : Client) -> Unit {
   if self.closed {
     return
@@ -352,8 +372,66 @@ pub fn Client::disconnect(self : Client) -> Unit {
   if self.connected {
     self.send_packet(@packet.Packet::new(Disconnect, nsp=self.nsp))
   }
-  self.send_engine(@engineio.Packet::new(Close))
-  self.finish("io client disconnect")
+  match self.parent {
+    Some(root) => {
+      root.peers.remove(self.nsp)
+      self.finish("io client disconnect")
+    }
+    None => {
+      self.send_engine(@engineio.Packet::new(Close))
+      self.finish("io client disconnect")
+    }
+  }
+}
+
+///|
+/// Opens an additional Socket.IO namespace on the same underlying Engine.IO
+/// connection (multiplexing).
+///
+/// If the server rejects the namespace with `CONNECT_ERROR`, `ConnectError` is
+/// raised without closing the shared Engine.IO connection. Disconnecting the
+/// returned `Client` leaves only that namespace.
+pub async fn Client::open_namespace(
+  self : Client,
+  nsp : String,
+  auth~ : @packet.Value? = None,
+  connect_timeout~ : Int32 = 20000,
+  setup~ : (Client) -> Unit = fn(_client) { () },
+) -> Client {
+  let root = self.root()
+  if root.closed {
+    raise ConnectError("connection is closed")
+  }
+  if nsp == root.nsp || root.peers.contains(nsp) {
+    raise ConnectError("namespace already open: " + nsp)
+  }
+  let child = Client::new(nsp, auth, root.transport, parent=Some(root))
+  child.engine_sid = root.engine_sid
+  root.peers[nsp] = child
+  child.send_connect()
+  let ready_res = @async.with_timeout_opt(connect_timeout, async fn() {
+    child.ready.get()
+  }) catch {
+    _ => None
+  }
+  match ready_res {
+    Some(true) => {
+      setup(child)
+      child.stop_buffering()
+      child
+    }
+    Some(false) => {
+      root.peers.remove(nsp)
+      raise ConnectError(
+        child.connect_error.unwrap_or("connection closed during handshake"),
+      )
+    }
+    None => {
+      root.peers.remove(nsp)
+      child.finish("connect timeout")
+      raise ConnectError("connect timeout")
+    }
+  }
 }
 
 ///|
@@ -365,7 +443,20 @@ fn Client::finish(self : Client, reason : String) -> Unit {
   self.connected = false
   self.pending_acks.clear()
   self.disconnect_reason = Some(reason)
-  self.push(End)
+  match self.parent {
+    Some(root) => root.peers.remove(self.nsp)
+    None => {
+      self.push(End)
+      let children : Array[Client] = []
+      for _, child in self.peers {
+        children.push(child)
+      }
+      self.peers.clear()
+      for child in children {
+        child.finish(reason)
+      }
+    }
+  }
   ignore(self.ready.try_put(false) catch { _ => false })
   let listeners = self.disconnect_listeners.copy()
   self.disconnect_listeners.clear()
@@ -430,6 +521,12 @@ fn Client::on_engine_packet(self : Client, packet : @engineio.Packet) -> Bool {
 ///|
 fn Client::on_packet(self : Client, packet : @packet.Packet) -> Unit {
   if packet.nsp != self.nsp {
+    if self.parent is None {
+      match self.peers.get(packet.nsp) {
+        Some(child) => child.on_packet(packet)
+        None => ()
+      }
+    }
     return
   }
   match packet.kind {

@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "ppyj663/socketio/client"
 
 import {
@@ -50,6 +50,8 @@ pub struct Client {
   mut heartbeat_active : Bool
   early_events : Array[@packet.Packet]
   mut buffering : Bool
+  parent : Client?
+  peers : Map[String, Client]
 }
 pub fn Client::disconnect(Self) -> Unit
 pub fn Client::emit(Self, String, args? : Array[@packet.Value]) -> Unit
@@ -64,6 +66,7 @@ pub fn Client::on(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -
 pub fn Client::on_any(Self, (String, Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
 pub fn Client::on_disconnect(Self, (String) -> Unit) -> Unit
 pub fn Client::once(Self, String, (Array[@packet.Value], ((Array[@packet.Value]) -> Unit)?) -> Unit) -> Unit
+pub async fn Client::open_namespace(Self, String, auth? : @packet.Value?, connect_timeout? : Int32, setup? : (Self) -> Unit) -> Self
 pub fn Client::transport(Self) -> Transport
 pub async fn Client::wait_closed(Self) -> String
 
