@@ -1184,3 +1184,31 @@ async test "on_namespace, add_namespace_prefix, emit_to_rooms, and emit_except" 
     group.return_immediately(())
   })
 }
+
+///|
+async test "on_http serves custom routes outside socket.io path" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.on_http(fn(meth, path) {
+    if meth == "GET" && path == "/" {
+      Some((200, "text/html; charset=UTF-8", "<h1>chat</h1>"))
+    } else {
+      None
+    }
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    let c = connect_when_ready(port)
+    let (res_ok, body_ok) = @http.get("http://127.0.0.1:\{port}/")
+    inspect(res_ok.code, content="200")
+    inspect(body_ok.text(), content="<h1>chat</h1>")
+    let (res_missing, _) = @http.get("http://127.0.0.1:\{port}/nope")
+    inspect(res_missing.code, content="404")
+    c.ws.close()
+    group.return_immediately(())
+  })
+}

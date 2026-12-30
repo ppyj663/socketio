@@ -51,6 +51,7 @@ pub struct Server {
   nsp_handlers : Map[String, Array[(Socket) -> Unit]]
   mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
+  mut on_http_handler : ((String, String) -> (Int32, String, String)?)?
 }
 
 ///|
@@ -81,6 +82,7 @@ pub fn Server::new(
     nsp_handlers: Map([]),
     on_auth: None,
     on_engine_message: None,
+    on_http_handler: None,
   }
 }
 
@@ -397,6 +399,20 @@ pub fn Server::on_message(
   callback : (Session, @engineio.Payload) -> Unit,
 ) -> Unit {
   self.on_engine_message = Some(callback)
+}
+
+///|
+/// Registers a fallback HTTP route handler for requests outside the
+/// Engine.IO / Socket.IO endpoint path.
+///
+/// The handler receives `(method_name, path)` and returns
+/// `Some((status, content_type, body))` to respond, or `None` to fall back to
+/// `404 Not Found`.
+pub fn Server::on_http(
+  self : Server,
+  handler : (String, String) -> (Int32, String, String)?,
+) -> Unit {
+  self.on_http_handler = Some(handler)
 }
 
 ///|

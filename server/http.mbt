@@ -34,6 +34,20 @@ fn path_matches(path : String, base : String) -> Bool {
 }
 
 ///|
+fn http_method_name(m : @http.RequestMethod) -> String {
+  match m {
+    Get => "GET"
+    Post => "POST"
+    Put => "PUT"
+    Delete => "DELETE"
+    Head => "HEAD"
+    Options => "OPTIONS"
+    Patch => "PATCH"
+    _ => "OTHER"
+  }
+}
+
+///|
 /// Handles one HTTP request (polling transport or WebSocket handshake).
 async fn Server::handle_request(
   self : Server,
@@ -42,6 +56,17 @@ async fn Server::handle_request(
 ) -> Unit {
   let (path, query) = split_target(request.path)
   if !path_matches(path, self.path) {
+    match self.on_http_handler {
+      Some(handler) =>
+        match handler(http_method_name(request.meth), path) {
+          Some((status, content_type, body)) => {
+            self.respond(conn, status, body, content_type~)
+            return
+          }
+          None => ()
+        }
+      None => ()
+    }
     self.respond(conn, 404, "not found")
     return
   }

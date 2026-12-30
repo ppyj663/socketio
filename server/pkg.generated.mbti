@@ -51,6 +51,7 @@ pub struct Server {
   nsp_handlers : Map[String, Array[(Socket) -> Unit]]
   mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
+  mut on_http_handler : ((String, String) -> (Int32, String, String)?)?
 }
 pub fn Server::add_namespace(Self, String) -> Unit
 pub fn Server::add_namespace_prefix(Self, String) -> Unit
@@ -64,6 +65,7 @@ pub async fn Server::listen(Self, String) -> Unit
 pub fn Server::new(Mode, options? : Options, path? : String?) -> Self
 pub fn Server::on_auth(Self, (String, @packet.Value?) -> String?) -> Unit
 pub fn Server::on_connection(Self, (Socket) -> Unit) -> Unit
+pub fn Server::on_http(Self, (String, String) -> (Int32, String, String)?) -> Unit
 pub fn Server::on_message(Self, (Session, @engineio.Payload) -> Unit) -> Unit
 pub fn Server::on_namespace(Self, String, (Socket) -> Unit) -> Unit
 pub fn Server::room_names(Self, nsp? : String) -> Array[String]
