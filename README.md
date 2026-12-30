@@ -86,7 +86,8 @@ Inside `on_connection`:
 
 - `Socket::on`, `Socket::once`, `Socket::off`, `Socket::on_any` and `Socket::off_any` manage event listeners. When the client asked for an acknowledgement, the listener gets a callback that sends it.
 - `Socket::emit` sends an event. `Socket::emit_with_ack` and `Socket::emit_with_ack_timeout` send an event and receive the acknowledgement from the client (including binary data), with optional timeout handling.
-- `Socket::join`, `Socket::leave_room`, `Socket::leave_all_rooms`, `Socket::in_room`, `Socket::rooms`, `Socket::broadcast`, and `Socket::broadcast_to` manage rooms and broadcast to other sockets in the namespace or a room. `Server::emit`, `Server::emit_to`, `Server::fetch_sockets`, `Server::sockets_in`, `Server::room_names`, and `Server::disconnect_sockets` broadcast and inspect sockets across a namespace or room.
+- `Socket::join`, `Socket::leave_room`, `Socket::leave_all_rooms`, `Socket::in_room`, `Socket::rooms`, `Socket::broadcast`, `Socket::broadcast_to`, `Socket::broadcast_to_rooms`, and `Socket::broadcast_except` manage rooms and broadcast to other sockets in the namespace or room subsets. `Server::emit`, `Server::emit_to`, `Server::emit_to_rooms`, `Server::emit_except`, `Server::fetch_sockets`, `Server::sockets_in`, `Server::room_names`, and `Server::disconnect_sockets` broadcast and inspect sockets across a namespace or rooms.
+- `Server::on_namespace` registers a handler scoped to a specific namespace (auto-registering it), and `Server::add_namespace_prefix` dynamically accepts namespaces matching a prefix (e.g. `"/room-"`).
 - `Socket::query`, `Socket::set_data`, `Socket::get_data`, and `Socket::remove_data` inspect handshake query parameters and store per-socket metadata.
 - `Server::on_auth` validates incoming namespace `CONNECT` auth payloads and rejects unauthorized clients with `CONNECT_ERROR`.
 - `Socket::is_connected` tells whether the socket is still connected to its namespace.
@@ -120,6 +121,12 @@ moon run examples/chat --target native
 
 ```sh
 moon run examples/client --target native -- http://localhost:3000
+```
+
+`examples/rooms` is a self-contained single-command showcase of rooms, `broadcast_except`, `Server::on_auth`, `Server::on_namespace`, client multi-namespace multiplexing (`open_namespace`), and `emit_with_ack_timeout`:
+
+```sh
+moon run examples/rooms --target native
 ```
 
 ## Protocol conformance

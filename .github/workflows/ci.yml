@@ -56,6 +56,10 @@ jobs:
           echo "$OUT" | grep -q 'chat: hello from MoonBit'
           echo "$OUT" | grep -q 'acknowledgement: \["delivered"\]'
           echo "$OUT" | grep -q 'transport: websocket'
+          ROOMS_OUT=$(./_build/native/debug/build/examples/rooms/rooms.exe)
+          echo "$ROOMS_OUT"
+          echo "$ROOMS_OUT" | grep -q 'alice join: \["joined:lobby"\]'
+          echo "$ROOMS_OUT" | grep -q 'alice notices: hello lobby'
 
       - name: Run examples (Windows)
         if: runner.os == 'Windows'
@@ -71,4 +75,9 @@ jobs:
             }
           } finally {
             Stop-Process -Id $chat.Id -Force -ErrorAction SilentlyContinue
+          }
+          $roomsOut = (& ".\_build\native\debug\build\examples\rooms\rooms.exe") -join "`n"
+          Write-Output $roomsOut
+          if ($roomsOut -notmatch 'alice join: \["joined:lobby"\]' -or $roomsOut -notmatch 'alice notices: hello lobby') {
+            throw "Example rooms output did not match expected output"
           }
