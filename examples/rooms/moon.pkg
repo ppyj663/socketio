@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/async",
+  "moonbitlang/async/socket",
+  "ppyj663/socketio/client" @sio,
+  "ppyj663/socketio/packet",
+  "ppyj663/socketio/server",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
