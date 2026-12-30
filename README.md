@@ -90,6 +90,7 @@ Inside `on_connection`:
 - `Server::on_namespace` registers a handler scoped to a specific namespace (auto-registering it), and `Server::add_namespace_prefix` dynamically accepts namespaces matching a prefix (e.g. `"/room-"`).
 - `Socket::query`, `Socket::set_data`, `Socket::get_data`, and `Socket::remove_data` inspect handshake query parameters and store per-socket metadata.
 - `Server::on_auth` validates incoming namespace `CONNECT` auth payloads and rejects unauthorized clients with `CONNECT_ERROR`.
+- `Server::on_http` registers a fallback HTTP route handler for paths outside the Engine.IO / Socket.IO endpoint (useful for serving a web UI alongside `/socket.io/` on the same port).
 - `Socket::is_connected` tells whether the socket is still connected to its namespace.
 - `Socket::on_disconnect` registers a listener that receives the reason of the disconnection.
 - `Socket::disconnect` makes the server leave the namespace.
@@ -111,10 +112,11 @@ Inside `on_connection`:
 
 ## Examples
 
-`examples/chat` is a chat server that relays every `chat` event to the other clients in the same namespace and answers acknowledgements:
+`examples/chat` is a live chat server with a built-in interactive browser UI at `http://127.0.0.1:3000` (using official `socket.io-client` with an offline WebSocket fallback, showing real-time transport upgrade `polling -> websocket`, room switching, online count, and ack latency) while relaying `chat` events and acknowledgements:
 
 ```sh
 moon run examples/chat --target native
+# Open http://127.0.0.1:3000 in two browser tabs, or connect with examples/client
 ```
 
 `examples/client` connects to a Socket.IO server over HTTP long-polling, upgrades to WebSocket, sends a `chat` event with an acknowledgement and prints the relayed event:
