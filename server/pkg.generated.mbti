@@ -43,23 +43,29 @@ pub struct Server {
   path : String
   sessions : Map[String, Session]
   namespaces : Array[String]
+  namespace_prefixes : Array[String]
   sockets : Array[Socket]
   sio_clients : Array[Client]
-  deferred_connect : Array[(Int64, (Socket) -> Unit, Socket)]
+  deferred_connect : Array[(Int64, Socket)]
   mut on_connect : ((Socket) -> Unit)?
+  nsp_handlers : Map[String, Array[(Socket) -> Unit]]
   mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
 }
 pub fn Server::add_namespace(Self, String) -> Unit
+pub fn Server::add_namespace_prefix(Self, String) -> Unit
 pub fn Server::disconnect_sockets(Self, nsp? : String) -> Unit
 pub fn Server::emit(Self, String, args? : Array[@packet.Value], nsp? : String) -> Unit
+pub fn Server::emit_except(Self, String, String, args? : Array[@packet.Value], nsp? : String) -> Unit
 pub fn Server::emit_to(Self, String, String, args? : Array[@packet.Value], nsp? : String) -> Unit
+pub fn Server::emit_to_rooms(Self, Array[String], String, args? : Array[@packet.Value], nsp? : String) -> Unit
 pub fn Server::fetch_sockets(Self, nsp? : String) -> Array[Socket]
 pub async fn Server::listen(Self, String) -> Unit
 pub fn Server::new(Mode, options? : Options, path? : String?) -> Self
 pub fn Server::on_auth(Self, (String, @packet.Value?) -> String?) -> Unit
 pub fn Server::on_connection(Self, (Socket) -> Unit) -> Unit
 pub fn Server::on_message(Self, (Session, @engineio.Payload) -> Unit) -> Unit
+pub fn Server::on_namespace(Self, String, (Socket) -> Unit) -> Unit
 pub fn Server::room_names(Self, nsp? : String) -> Array[String]
 pub fn Server::sockets_in(Self, String, nsp? : String) -> Array[Socket]
 
@@ -109,7 +115,9 @@ pub struct Socket {
 }
 pub fn Socket::auth(Self) -> @packet.Value?
 pub fn Socket::broadcast(Self, String, args? : Array[@packet.Value]) -> Unit
+pub fn Socket::broadcast_except(Self, String, String, args? : Array[@packet.Value]) -> Unit
 pub fn Socket::broadcast_to(Self, String, String, args? : Array[@packet.Value]) -> Unit
+pub fn Socket::broadcast_to_rooms(Self, Array[String], String, args? : Array[@packet.Value]) -> Unit
 pub fn Socket::disconnect(Self) -> Unit
 pub fn Socket::emit(Self, String, args? : Array[@packet.Value], id? : Int64?) -> Unit
 pub fn Socket::emit_with_ack(Self, String, args? : Array[@packet.Value], (Array[@packet.Value]) -> Unit) -> Unit

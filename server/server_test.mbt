@@ -1091,3 +1091,96 @@ async test "server survives abrupt client disconnects during writes" {
     group.return_immediately(())
   })
 }
+
+///|
+async test "on_namespace, add_namespace_prefix, emit_to_rooms, and emit_except" {
+  let port = free_port()
+  let server = @server.Server::new(SocketIO)
+  server.add_namespace_prefix("/room-")
+  server.on_namespace("/admin", fn(socket) {
+    socket.on("status", fn(_args, ack) {
+      match ack {
+        Some(reply) => reply([String("admin-ok")])
+        None => ()
+      }
+    })
+  })
+  server.on_connection(fn(socket) {
+    if socket.nsp().has_prefix("/room-") {
+      socket.on("whoami", fn(_args, ack) {
+        match ack {
+          Some(reply) => reply([String(socket.nsp())])
+          None => ()
+        }
+      })
+    }
+    socket.on("join", fn(args, _ack) {
+      match args.get(0).bind(@packet.Value::as_string) {
+        Some(r) => socket.join(r)
+        None => ()
+      }
+    })
+    socket.on("b-except", fn(args, _ack) {
+      match args.get(0).bind(@packet.Value::as_string) {
+        Some(r) => socket.broadcast_except(r, "got-except", args=[String("ok")])
+        None => ()
+      }
+    })
+    socket.on("b-rooms", fn(_args, _ack) {
+      socket.broadcast_to_rooms(["r1", "r2"], "got-multi", args=[String("once")])
+    })
+  })
+  @async.with_task_group(async fn(group) {
+    group.spawn_bg(async fn() {
+      server.listen("127.0.0.1:\{port}") catch {
+        _ => ()
+      }
+    })
+    // 1. on_namespace("/admin") auto-registers /admin and handles its events
+    let c1 = connect_when_ready(port)
+    c1.ws.send_text("40/admin")
+    assert_true(c1.recv_text().has_prefix("40/admin,{"))
+    @async.sleep(30)
+    c1.ws.send_text("42/admin,0[\"status\"]")
+    inspect(c1.recv_text(), content="43/admin,0[\"admin-ok\"]")
+    // 2. Dynamic prefix namespace /room-42 works while /unknown is rejected
+    c1.ws.send_text("40/room-42")
+    assert_true(c1.recv_text().has_prefix("40/room-42,{"))
+    @async.sleep(30)
+    c1.ws.send_text("42/room-42,1[\"whoami\"]")
+    inspect(c1.recv_text(), content="43/room-42,1[\"/room-42\"]")
+    c1.ws.send_text("40/other")
+    inspect(
+      c1.recv_text(),
+      content="44/other,{\"message\":\"Invalid namespace\"}",
+    )
+    // 3. Multi-room deduplication and except exclusion
+    let c2 = TestClient::connect(port)
+    let c3 = TestClient::connect(port)
+    @async.sleep(40)
+    // c2 is in BOTH r1 and r2; c3 is in muted
+    c2.ws.send_text("42[\"join\",\"r1\"]")
+    c2.ws.send_text("42[\"join\",\"r2\"]")
+    c3.ws.send_text("42[\"join\",\"muted\"]")
+    @async.sleep(40)
+    // broadcast_to_rooms(["r1", "r2"]) from c1 delivers ONCE to c2
+    c1.ws.send_text("42[\"b-rooms\"]")
+    inspect(c2.recv_text(), content="42[\"got-multi\",\"once\"]")
+    // emit_to_rooms(["r1", "r2"]) from server also delivers ONCE to c2
+    server.emit_to_rooms(["r1", "r2"], "srv-multi", args=[String("dedup")])
+    inspect(c2.recv_text(), content="42[\"srv-multi\",\"dedup\"]")
+    // broadcast_except("muted") from c1 reaches c2, not c3
+    c1.ws.send_text("42[\"b-except\",\"muted\"]")
+    inspect(c2.recv_text(), content="42[\"got-except\",\"ok\"]")
+    // emit_except("muted") reaches c1 and c2, not c3; verify c3 sees only a direct sentinel
+    server.emit_except("muted", "unmuted", args=[String("hi")])
+    inspect(c1.recv_text(), content="42[\"unmuted\",\"hi\"]")
+    inspect(c2.recv_text(), content="42[\"unmuted\",\"hi\"]")
+    server.emit_to("muted", "sentinel", args=[String("only-muted")])
+    inspect(c3.recv_text(), content="42[\"sentinel\",\"only-muted\"]")
+    c1.ws.close()
+    c2.ws.close()
+    c3.ws.close()
+    group.return_immediately(())
+  })
+}

@@ -43,10 +43,12 @@ pub struct Server {
   path : String
   sessions : Map[String, Session]
   namespaces : Array[String]
+  namespace_prefixes : Array[String]
   sockets : Array[Socket]
   sio_clients : Array[Client]
-  deferred_connect : Array[(Int64, (Socket) -> Unit, Socket)]
+  deferred_connect : Array[(Int64, Socket)]
   mut on_connect : ((Socket) -> Unit)?
+  nsp_handlers : Map[String, Array[(Socket) -> Unit]]
   mut on_auth : ((String, @packet.Value?) -> String?)?
   mut on_engine_message : ((Session, @engineio.Payload) -> Unit)?
 }
@@ -71,10 +73,12 @@ pub fn Server::new(
     path: p,
     sessions: Map([]),
     namespaces: ["/"],
+    namespace_prefixes: [],
     sockets: [],
     sio_clients: [],
     deferred_connect: [],
     on_connect: None,
+    nsp_handlers: Map([]),
     on_auth: None,
     on_engine_message: None,
   }
@@ -167,12 +171,49 @@ pub fn Server::add_namespace(self : Server, name : String) -> Unit {
 }
 
 ///|
-/// Sets the callback invoked when a client connects to a namespace.
+/// Registers a namespace prefix (for example `"/room-"`) so any namespace
+/// starting with `prefix` is dynamically accepted.
+pub fn Server::add_namespace_prefix(self : Server, prefix : String) -> Unit {
+  if prefix.length() > 0 && !self.namespace_prefixes.contains(prefix) {
+    self.namespace_prefixes.push(prefix)
+  }
+}
+
+///|
+fn Server::allows_namespace(self : Server, name : String) -> Bool {
+  if self.namespaces.contains(name) {
+    return true
+  }
+  for prefix in self.namespace_prefixes {
+    if name.has_prefix(prefix) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Sets the callback invoked when a client connects to any namespace.
 pub fn Server::on_connection(
   self : Server,
   callback : (Socket) -> Unit,
 ) -> Unit {
   self.on_connect = Some(callback)
+}
+
+///|
+/// Registers a connection callback scoped to a specific namespace `nsp`
+/// (automatically registering `nsp` if not already registered).
+pub fn Server::on_namespace(
+  self : Server,
+  nsp : String,
+  callback : (Socket) -> Unit,
+) -> Unit {
+  self.add_namespace(nsp)
+  match self.nsp_handlers.get(nsp) {
+    Some(list) => list.push(callback)
+    None => self.nsp_handlers[nsp] = [callback]
+  }
 }
 
 ///|
@@ -215,6 +256,43 @@ pub fn Server::emit_to(
   let peers = self.sockets.copy()
   for peer in peers {
     if peer.is_connected() && peer.nsp == nsp && peer.in_room(room) {
+      peer.emit(event, args~)
+    }
+  }
+}
+
+///|
+/// Emits an event at most once to every connected socket in `nsp` belonging to
+/// any room in `rooms`.
+pub fn Server::emit_to_rooms(
+  self : Server,
+  rooms : Array[String],
+  event : String,
+  args~ : Array[@packet.Value] = [],
+  nsp~ : String = "/",
+) -> Unit {
+  let peers = self.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() &&
+      peer.nsp == nsp &&
+      rooms.iter().any(fn(r) { peer.in_room(r) }) {
+      peer.emit(event, args~)
+    }
+  }
+}
+
+///|
+/// Emits an event to every connected socket in `nsp` that is NOT in `room`.
+pub fn Server::emit_except(
+  self : Server,
+  room : String,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+  nsp~ : String = "/",
+) -> Unit {
+  let peers = self.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() && peer.nsp == nsp && !peer.in_room(room) {
       peer.emit(event, args~)
     }
   }

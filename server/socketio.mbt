@@ -339,6 +339,46 @@ pub fn Socket::broadcast_to(
 }
 
 ///|
+/// Emits an event at most once to every other connected socket in the same
+/// namespace belonging to any room in `rooms`.
+pub fn Socket::broadcast_to_rooms(
+  self : Socket,
+  rooms : Array[String],
+  event : String,
+  args~ : Array[@packet.Value] = [],
+) -> Unit {
+  let peers = self.client.server.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() &&
+      peer.nsp == self.nsp &&
+      peer.sid != self.sid &&
+      rooms.iter().any(fn(r) { peer.in_room(r) }) {
+      peer.emit(event, args~)
+    }
+  }
+}
+
+///|
+/// Emits an event to every other connected socket in the same namespace that
+/// is NOT in `room`.
+pub fn Socket::broadcast_except(
+  self : Socket,
+  room : String,
+  event : String,
+  args~ : Array[@packet.Value] = [],
+) -> Unit {
+  let peers = self.client.server.sockets.copy()
+  for peer in peers {
+    if peer.is_connected() &&
+      peer.nsp == self.nsp &&
+      peer.sid != self.sid &&
+      !peer.in_room(room) {
+      peer.emit(event, args~)
+    }
+  }
+}
+
+///|
 /// Registers a listener that is called once when this socket is disconnected,
 /// with the reason of the disconnection:
 ///
@@ -485,7 +525,7 @@ fn Client::on_packet(self : Client, packet : @packet.Packet) -> Unit {
 
 ///|
 fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
-  if !self.server.namespaces.contains(packet.nsp) {
+  if !self.server.allows_namespace(packet.nsp) {
     self.send_packet(
       @packet.Packet::new(
         ConnectError,
@@ -516,6 +556,8 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
       }
     None => ()
   }
+  let has_handlers = self.server.on_connect is Some(_) ||
+    self.server.nsp_handlers.contains(packet.nsp)
   let sid = generate_sid()
   let socket = Socket::{
     sid,
@@ -531,7 +573,7 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
     disconnect_reason: None,
     rooms: [sid],
     data: Map([]),
-    ready: self.server.on_connect is None,
+    ready: !has_handlers,
     early_packets: [],
   }
   self.sockets[packet.nsp] = socket
@@ -542,9 +584,8 @@ fn Client::connect_namespace(self : Client, packet : @packet.Packet) -> Unit {
   self.send_packet(
     @packet.Packet::new(Connect, nsp=packet.nsp, data=Some(Object(fields))),
   )
-  match self.server.on_connect {
-    Some(cb) => self.server.deferred_connect.push((@async.now(), cb, socket))
-    None => ()
+  if has_handlers {
+    self.server.deferred_connect.push((@async.now(), socket))
   }
 }
 
@@ -615,21 +656,30 @@ async fn Server::run_deferred_connects(self : Server) -> Unit {
   for ;; {
     @async.sleep(2)
     let now = @async.now()
-    let remaining : Array[(Int64, (Socket) -> Unit, Socket)] = []
-    let ready : Array[((Socket) -> Unit, Socket)] = []
+    let remaining : Array[(Int64, Socket)] = []
+    let ready : Array[Socket] = []
     for item in self.deferred_connect {
-      let (queued_at, cb, socket) = item
+      let (queued_at, socket) = item
       if now - queued_at >= 5L {
-        ready.push((cb, socket))
+        ready.push(socket)
       } else {
         remaining.push(item)
       }
     }
     self.deferred_connect.clear()
     self.deferred_connect.append(remaining)
-    for item in ready {
-      let (cb, socket) = item
-      cb(socket)
+    for socket in ready {
+      match self.on_connect {
+        Some(cb) => cb(socket)
+        None => ()
+      }
+      match self.nsp_handlers.get(socket.nsp) {
+        Some(handlers) =>
+          for cb in handlers.copy() {
+            cb(socket)
+          }
+        None => ()
+      }
       socket.ready = true
       let buffered = socket.early_packets.copy()
       socket.early_packets.clear()
